@@ -32,13 +32,14 @@ Adopt it one step at a time, as far as you need; the first step alone already sh
    ([Move work with the work verbs](local-sessions.md#move-work-with-the-work-verbs)). For work under no
    roadmap item, it passes a brief saying why the work is done
    ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
-2. **Publish unpushed work.** Declare [scopes](#declare-scopes), and publish from cron or launchd on the
-   machines people work on. Rewriting the work in flight doc in the same job keeps its readers off a stale
-   copy. That job's `PATH` must find `coflight` and `multica`.
+2. **Publish unpushed work.** Declare [scopes](#declare-scopes), and publish from the repository's git
+   hooks, so each commit, merge and rewrite publishes the branch it changed
+   ([Publish work before you push](local-sessions.md#publish-work-before-you-push)). A publish writes only
+   what changed, so no periodic job is needed. The hooks' `PATH` must find `coflight` and `multica`.
 
    ```sh
-   # crontab: every 10 minutes, publish every worktree of this clone and rewrite the work in flight doc
-   */10 * * * * cd /path/to/clone && coflight publish --all --valid-for 30m; coflight work-in-flight --project App --doc <doc id>
+   # In each of the repository's post-commit, post-merge and post-rewrite hooks; only errors show
+   coflight publish >/dev/null
    ```
 
 3. **Let sessions hear the board.** Hook `coflight new-comments --hook` into the agent CLI to bring the
@@ -48,7 +49,7 @@ Adopt it one step at a time, as far as you need; the first step alone already sh
 4. **Put the roadmap on the board.** Declare the [roadmap command](#declare-the-roadmap), and run
    `coflight roadmap` on every change to the base branch.
 5. **Derive progress from git.** Declare the [branch facts command](#declare-branch-facts), and run
-   `coflight branches` from the same periodic job as the publish.
+   `coflight branches` from any checkout of the repository when the work changes or on a schedule.
 6. **Validate before it lands.** The repository's gate passes the contract and the commands' output to
    `coflight validate` ([Validate before it lands](#validate-before-it-lands)).
 

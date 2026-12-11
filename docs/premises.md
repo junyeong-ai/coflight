@@ -317,11 +317,13 @@ Not checked:
 | Codex session file ids | Codex 0.174.0 | run | The session id a session file in `~/.codex/sessions` records is a UUIDv7. Its first 8 characters come from the start time, so sessions started within about a minute share them |
 | The session Codex passes to hook commands | Codex 0.174.0 | run | A hook command's environment has no `CODEX_SESSION_ID`; the session id comes only in the hook's input (`session_id`) |
 | Session ids and telemetry | Claude Code 2.1.336 | run | The `CLAUDE_CODE_SESSION_ID` an interactive Claude Code session passed to a child process equals the `session_id` in the request records that session exported over OpenTelemetry |
+| git hooks run by a shell command | Claude Code 2.1.345, git 2.56.1 | run | The `post-commit`, `post-merge` and `post-rewrite` hooks of a `git commit`, `commit --amend` and `merge` run as a Claude Code shell command have `CLAUDECODE=1` and that session's `CLAUDE_CODE_SESSION_ID`, so a publish such a hook calls names the session |
 
 Not checked:
 
 - Whether the session's variables are in the environment of a command a person types with `!` in Claude
   Code, and of a command a Claude Code hook runs.
+- Whether the git hooks of a commit a Codex shell command makes have Codex's variables.
 
 ### Budgets, hooks and telemetry
 

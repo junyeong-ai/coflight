@@ -124,23 +124,19 @@ stateDiagram-v2
 
 ### What Coflight keeps in a checkout
 
-- The git config `coflight.checkout`: the clone's id.
-- Locks, read positions and receipts whose names start with `coflight`, under the worktree's git directory
-  and the git common directory.
-
-None of it holds a Multica or git fact, so it may be deleted, with two consequences:
-
-- Without its id the clone becomes another clone. Take back an issue whose snapshot from this clone still
-  holds with `--take-over`.
-- Without the read positions, each issue's comments since Coflight's last report arrive again.
+Locks, read positions and receipts whose names start with `coflight`, under the worktree's git directory and
+the git common directory. None of it holds a Multica or git fact, so it may be deleted. Without the read
+positions, each issue's comments since Coflight's last report arrive again.
 
 ## Publish work before you push
 
-Unpushed work is invisible to other issues. `coflight publish` writes the scopes this checkout is changing
-to its issue's metadata, as a snapshot. The repository's tooling or an agent CLI hook calls it.
+Unpushed work is invisible to other issues. `coflight publish` writes the scopes this branch changes to its
+issue's metadata, as a snapshot. The repository's git hooks call it each time the branch changes
+([Adopt Coflight in a repository](repository-contract.md#adopt-coflight-in-a-repository)); run it by hand the
+same way.
 
 ```sh
-coflight publish --valid-for 20m
+coflight publish
 ```
 
 ```mermaid
@@ -150,34 +146,30 @@ sequenceDiagram
     participant I as Issue APP-12
     participant O as Issue APP-7
     participant B as Checkout of APP-7
-    A->>C: hook or timer
+    A->>C: commit, merge or rewrite, through a git hook
     C->>A: run the scopes command on the changed paths
-    C->>I: snapshot: scopes, valid until, agent sessions
+    C->>I: snapshot, when it changed: scopes, agent sessions
     C->>O: scope notice when APP-7 names the same scope, opening with /note
     O-->>B: new comment, through the hook
     Note over C,O: withdrawn in its thread once they share no scope
 ```
 
-- A snapshot that holds is shown to other issues naming the same scopes, and in the workspace's
-  [work in flight](work-in-flight.md).
-- The repository decides how often to publish: from an agent CLI hook, launchd or cron. How often you
-  publish sets how soon a change is seen; `--valid-for` only sets how long a publish that stopped is still
-  believed. For example, publish every 30 seconds with `--valid-for 20m`.
-- A snapshot names the agent sessions it was published from. A periodic publish from outside a session,
-  such as launchd or cron, keeps the session the same clone last published from while that publish holds,
-  then drops it. So periodic and in-session publishes together still show which session holds the work,
-  and an ended session does not linger.
-- A clone with several worktrees publishes them all with `coflight publish --all --valid-for 20m`. The
-  scopes command runs in each worktree in turn, changed or not, so keep it fast, and publish less often
-  than one pass over all worktrees takes.
-- It writes to the issue the current branch records. If no issue records the branch yet, bind one with
-  `--issue APP-12` ([Issue branch](#issue-branch)).
-- One clone publishes an issue. To take the work over on another machine, publish once there with
-  `--take-over`. To stop publishing an issue, `--clear` removes its snapshot and withdraws its scope
-  notices.
+- A snapshot holds while its issue is unfinished. It is shown to other issues naming the same scopes, and
+  in the workspace's [work in flight](work-in-flight.md). A finished issue's snapshot is compared with
+  nothing.
+- A publish writes only when the base commit, the scopes or the agent sessions changed; otherwise it says
+  the snapshot is unchanged. It reads the working tree, so a publish by hand shows edits not yet committed.
+- A snapshot names the agent sessions of the publish that wrote it. A git hook run by an agent's commit
+  runs in that agent's session, so the snapshot names it; a publish outside any session names none.
+- The hook runs on every commit and the commit waits for it, so keep the scopes command fast.
+- Each worktree's hooks publish that worktree. `coflight publish --all` publishes every worktree of the
+  clone at once, running the scopes command in each in turn.
+- It writes to the issue the current branch records. On a branch no issue records, it prints one line
+  saying so and exits 0. Bind one with `--issue APP-12` ([Issue branch](#issue-branch)).
+- To stop publishing an issue, `--clear` removes its snapshot and withdraws its scope notices.
 - `coflight publish --clear --issue APP-12` ignores the current branch, so it withdraws the issue's notices
   from any checkout of the repository, even after a merge removed the worktree. `coflight work land` and
-  `drop` do this too.
+  `drop` do this too, and so do branch facts that say landed or dropped.
 - How tooling reads the result: [What repository tooling relies on](#what-repository-tooling-relies-on).
 
 ### Planned scopes
@@ -204,7 +196,6 @@ scope, the publish puts a scope notice on the other issue.
   issues decide how to split it.
 - When the shared scopes grow, a reply in the notice's thread adds only the new ones. When they share none
   any more, or the other issue clears its snapshot, a reply withdraws the notice and resolves the thread.
-  An expired snapshot leaves the notice as it is.
 
 ## Put the roadmap on the board
 
@@ -418,6 +409,9 @@ whole output.
   nothing.
 - A `work` verb called again with the same values writes nothing new, so tooling may call the verb that
   fits now on every pass.
+- `coflight publish` writes only what changed, so a git hook calls it on every commit, merge and rewrite as
+  `coflight publish >/dev/null`. On a branch no issue records, a detached HEAD or the base branch it prints
+  one line on standard output and exits 0; a failure goes to standard error with exit status 1.
 
 | Exit status | Meaning |
 |---|---|
