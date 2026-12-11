@@ -32,15 +32,29 @@ Adopt it one step at a time, as far as you need; the first step alone already sh
    ([Move work with the work verbs](local-sessions.md#move-work-with-the-work-verbs)). For work under no
    roadmap item, it passes a brief saying why the work is done
    ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
-2. **Publish unpushed work.** Declare [scopes](#declare-scopes), and publish from the repository's git
-   hooks, so each commit, merge and rewrite publishes the branch it changed
-   ([Publish work before you push](local-sessions.md#publish-work-before-you-push)). A publish writes only
-   what changed, so no periodic job is needed. The hooks' `PATH` must find `coflight` and `multica`.
+2. **Publish unpushed work.** Declare [scopes](#declare-scopes), and publish whenever a branch changes
+   ([Publish work before you push](local-sessions.md#publish-work-before-you-push)). Nothing renews a
+   snapshot and a publish writes only what changed, so how the repository triggers it is its own choice:
+
+   | Trigger | What it gives |
+   |---|---|
+   | The repository's git hooks (recommended) | A commit in an agent session names that session; every clone and run checkout that has the hooks publishes; no process must stay alive |
+   | A scheduler | Works, since nothing needs renewing; a change shows later, and it names no session of its own, keeping those a hook recorded |
 
    ```sh
-   # In each of the repository's post-commit, post-merge and post-rewrite hooks; only errors show
-   coflight publish >/dev/null
+   # In each of the repository's post-commit, post-merge and post-rewrite hooks
+   command -v coflight >/dev/null 2>&1 && coflight publish --hook
    ```
+
+   - A clone or CI without Coflight skips the line.
+   - `--hook` ends within a bounded time, prints only a failure, on one line of standard error, and always
+     exits 0, so it never holds or fails a commit for long.
+   - The hooks' `PATH` must find `coflight` and `multica`.
+   - A Multica run's checkout runs the hooks only if a
+     [setup command](#declare-setup-commands-and-writable-paths) configures them. Have it write them into
+     the checkout's `.git/hooks`, which the run's sandbox keeps the agent from writing. Pointing
+     `core.hooksPath` at files in the working tree would let the agent change hooks that git outside the
+     sandbox runs ([multica-runs.md](multica-runs.md)).
 
 3. **Let sessions hear the board.** Hook `coflight new-comments --hook` into the agent CLI to bring the
    board's comments into the session ([Watch and steer](local-sessions.md#watch-and-steer)). The session's

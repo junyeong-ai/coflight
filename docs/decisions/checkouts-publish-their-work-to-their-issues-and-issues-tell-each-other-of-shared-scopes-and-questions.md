@@ -70,13 +70,13 @@ an agent session, since a job publishes outside any, and no checkout took over a
    and read unseen comments. People and repository tooling decide when to call them. Coflight runs no daemon.
 2. **A checkout publishes its work to the issue's metadata as a snapshot whenever its branch changes, before a
    push.**
-   - A snapshot holds the scopes the branch changes and the agent sessions of the publish that wrote it. It holds no
-     paths.
+   - A snapshot holds the scopes the branch changes and the agent sessions that last published it. It holds no paths.
    - Its lifetime is the work's: it holds while its issue is unfinished, and nothing expires it. `coflight publish
      --clear`, `coflight work land` and `drop`, and branch facts that say landed or dropped withdraw it. Coflight
      compares a finished issue's snapshot with nothing and shows it nowhere.
-   - Repositories publish from their git hooks `post-commit`, `post-merge` and `post-rewrite`. A publish writes only
-     what changed, so no periodic job is needed. Planned scopes declare the work before its first commit.
+   - A checkout publishes when its branch changes, from whatever the repository runs: its git hooks `post-commit`,
+     `post-merge` and `post-rewrite` do it, and a scheduler works too. Nothing renews a snapshot, so a publish writes
+     only what changed. Planned scopes declare the work before its first commit.
    - Whichever checkout of the branch publishes writes the snapshot; no checkout takes the work over from another.
    - Any checkout of the same repository can clear an issue's snapshot and withdraw its notices by naming the issue,
      finished issues included.
@@ -101,12 +101,16 @@ an agent session, since a job publishes outside any, and no checkout took over a
 
 ## Consequences
 
-- A repository that installs the hooks shows each branch's scopes from its first commit until it lands or is dropped.
-  A checkout that does not publish shows only through its issue's status and comments.
+- How a repository triggers publishing is its own choice. Its git hooks `post-commit`, `post-merge` and
+  `post-rewrite` show each branch's scopes from its first commit until it lands or is dropped, name the agent sessions
+  of commits made in them, publish from every clone and run checkout that has them, and keep no process alive. A
+  scheduler works too, since nothing needs renewing, but it shows a change later and names no session of its own,
+  keeping those an earlier publish recorded.
+- A checkout that does not publish shows only through its issue's status and comments.
 - Work that pauses keeps its snapshot. Whether it is still going shows by its status, assignee and runs, not by its
   snapshot.
-- A commit waits for the publish its hook runs, as long as the scopes command and Multica take. Edits not yet committed
-  show at the next commit, or at a publish by hand.
+- A commit waits for the publish its hook runs, which ends within a bounded time and never fails the commit. Edits not
+  yet committed show at the next commit, or at a publish by hand.
 - Two checkouts of one branch overwrite each other's snapshot; the last to publish is shown.
 - No file name leaves for the workspace. The repository names the scopes, so it decides what is exposed.
 - Scope notices and questions post under the name of the person who published or asked. Multica notifies people by its
@@ -131,8 +135,6 @@ an agent session, since a job publishes outside any, and no checkout took over a
 | Keep time validity, renewed by a periodic job | Liveness by time drops snapshots of work still in progress from comparison, a job publishes outside any agent session so no snapshot names one, and a job covers only the machine it runs on |
 | Publish from Coflight's agent CLI hook when the branch changes | Adds latency to the agent's tool calls, and misses commits made outside a session |
 | Drop snapshots and scope notices | Loses the only signal of overlap between checkouts before the 2026-12-20 measurement judges it |
-| A new comment for every change of a pair's overlap | Notices and their withdrawals, which nobody answered, buried the issues' own comments |
-| Show overlap in the work in flight only, posting no notice | The other issue's session would learn of a pair only by reading the work in flight, which nothing puts in its context |
 
 ## What would reopen it
 
