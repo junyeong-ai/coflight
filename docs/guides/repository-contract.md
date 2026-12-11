@@ -49,6 +49,9 @@ Adopt it one step at a time, as far as you need; the first step alone already sh
    - A clone or CI without Coflight skips the line.
    - `--hook` ends within a bounded time, prints only a failure, on one line of standard error, and always
      exits 0, so it never holds or fails a commit for long.
+   - Keep the line in the foreground. In the background, a failure is printed after the commit has
+     returned, outside what the command that committed reports, and a `coflight work` call in the same
+     worktree waits for the publish all the same.
    - The hooks' `PATH` must find `coflight` and `multica`.
    - A Multica run's checkout runs the hooks only if a
      [setup command](#declare-setup-commands-and-writable-paths) configures them. Have it write them into
