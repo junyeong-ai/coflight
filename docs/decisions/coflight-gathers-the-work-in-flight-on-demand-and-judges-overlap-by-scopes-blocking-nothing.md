@@ -78,7 +78,7 @@ Who holds what, and in which order, is Multica's
 
 ## Consequences
 
-- What a piece of work touches shows only while its checkout publishes. An unpublished issue shows by status, assignee
+- What a piece of work touches shows only once its checkout publishes. An unpublished issue shows by status, assignee
   and blockers.
 - Issues of a repository without a scopes command show nothing of what they touch together. Git reports same-file
   changes at merge.

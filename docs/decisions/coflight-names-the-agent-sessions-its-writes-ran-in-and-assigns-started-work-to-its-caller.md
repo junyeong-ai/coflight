@@ -48,6 +48,10 @@ session.
   게시가 번갈아 돌면 서로 스냅숏을 다시 쓰기도 한다. [두 repository의 하네스 세션]는 모두 유지하자고 했다."
 - Chosen: "세션을 유지하되 유효 기간을 둔다 (권장)"
 
+On 2026-12-11 the maintainer decided that a snapshot holds while its issue is unfinished, so the sessions it keeps hold
+as long; why is in
+[checkouts-publish-their-work-to-their-issues-and-issues-tell-each-other-of-shared-scopes-and-questions.md](checkouts-publish-their-work-to-their-issues-and-issues-tell-each-other-of-shared-scopes-and-questions.md).
+
 ## Decision
 
 1. **What Coflight writes to the board names the agent sessions it ran in.** That covers the comments of work verbs,
@@ -56,8 +60,8 @@ session.
      session.
    - With more than one session, all are named, without guessing which is the inner one.
    - Inside a Multica run nothing is named: Multica records the run's agent as the actor.
-2. **A snapshot keeps the sessions that last published it while that publish holds.** A publish from outside any
-   session, such as a periodic job, does not erase them. Once that publish's time has passed, they are no longer shown.
+2. **A snapshot keeps the agent sessions that last published it.** A publish outside any session, such as one a
+   scheduler starts or a commit made outside a session, keeps them; a publish in a Multica run names none.
 3. **Started work with no assignee goes to the member who started it.** An existing assignee, whether person, agent
    or squad, stays. Multica's assignee says who holds what.
 4. **An agreement between sessions that changes another issue's work is recorded on that issue.** Sessions may
@@ -68,12 +72,14 @@ session.
 ## Consequences
 
 - The board shows which session holds which issue, and session ids join agent CLI telemetry to issues.
-- A long-lived process started from a session inherits its id, so what it writes names that session.
+- A long-lived process started from a session inherits its id, so what it writes names that session. A git hook run
+  by a commit in a session inherits it too, so the snapshot that commit publishes names the session.
 - Started work shows in Multica's assignee filter and the person's own issues. One person running many sessions has
   all of it.
 - A person's inbox gets no updates from their own agent sessions, since the actor is that person. The work-in-flight
   doc's list of what waits on a person gathers what they need to see.
-- A session that has ended can still show in the publish column until its snapshot's time passes.
+- A session that has ended still shows in the publish column until another session or a run publishes the branch, or
+  its issue finishes.
 
 ## Alternatives
 
