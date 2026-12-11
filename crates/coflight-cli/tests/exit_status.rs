@@ -126,6 +126,92 @@ fn a_publish_on_a_branch_no_issue_records_says_so_on_stdout_and_ends_with_0_and_
     );
 }
 
+#[test]
+fn a_publish_from_a_git_hook_ends_with_0_prints_nothing_on_stdout_and_says_only_what_failed() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    git(
+        &checkout,
+        &["init", "--quiet", "--initial-branch=feature/x"],
+    );
+    git(
+        &checkout,
+        &["remote", "add", "origin", "https://example.com/app.git"],
+    );
+    let multica = dir.path().join("multica");
+    std::fs::write(&multica, MULTICA_WITHOUT_ISSUES).unwrap();
+    std::fs::set_permissions(&multica, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hook = |multica: &Path, more: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_coflight"))
+            .args(["publish", "--hook"])
+            .args(more)
+            .current_dir(&checkout)
+            .env("MULTICA_CLI_PATH", multica)
+            .output()
+            .unwrap()
+    };
+    let said = |output: Output| {
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    // A branch no issue records is no failure, so nothing is said.
+    assert_eq!(
+        said(hook(&multica, &[])),
+        (Some(0), String::new(), String::new())
+    );
+
+    let (status, stdout, stderr) = said(hook(&dir.path().join("no-multica"), &[]));
+    assert_eq!((status, stdout.as_str()), (Some(0), ""), "{stderr}");
+    assert!(
+        stderr.starts_with("coflight publish --hook: ")
+            && stderr.contains("no-multica")
+            && stderr.lines().count() == 1,
+        "{stderr}"
+    );
+
+    // A detached HEAD, as each commit a rebase replays is on, asks Multica nothing.
+    git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Someone",
+            "-c",
+            "user.email=someone@example.com",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--message",
+            "start",
+        ],
+    );
+    git(&checkout, &["switch", "--quiet", "--detach"]);
+    assert_eq!(
+        said(hook(&dir.path().join("no-multica"), &[])),
+        (Some(0), String::new(), String::new())
+    );
+
+    for refused in [
+        &["--all"][..],
+        &["--clear"],
+        &["--planned", "api:orders"],
+        &["--issue", "APP-12"],
+        &["--format", "json"],
+    ] {
+        assert_eq!(
+            hook(&multica, refused).status.code(),
+            Some(2),
+            "{refused:?}"
+        );
+    }
+}
+
 /// Runs `coflight validate` with `args` in `dir`, with `document` on its standard input.
 fn validate(dir: &Path, args: &[&str], document: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_coflight"))
