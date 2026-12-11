@@ -22,7 +22,6 @@ The output is in Korean, as everything Coflight posts is, in this order:
 1. What waits on a person to decide (`사람이 정할 일`).
 2. Issues waiting on other issues (`다른 이슈를 기다리는 이슈`).
 3. Issues under way, a section per project.
-4. Per project, after its issues under way: issues whose publish expired (`게시가 만료되었습니다`).
 
 ### What waits on a person
 
@@ -31,7 +30,7 @@ The output is in Korean, as everything Coflight posts is, in this order:
 | Stopped runs (`멈춘 실행`) | Issues an agent or squad holds with no run going, whose last run failed or was cancelled |
 | Waiting on no blocker (`차단 이슈 없이 기다리는 이슈`) | Issues in `blocked` with no unfinished blocker, and their latest comment. Like a `coflight work wait` with only a reason and no `--on`, no issue finishing frees them |
 | Roadmap items for a person to close (`로드맵에서 빠져 사람이 닫을 항목`) | Item issues the roadmap no longer plans, which Coflight left because it cannot tell whether they were done or dropped, and which have no unfinished sub-issue. Sub-issues outside the gathered projects are not seen |
-| Issues naming the same scopes (`같은 범위를 내는 이슈`) | Pairs of issues naming the same scope, by the rules of scope notices, with at least one snapshot holding. Whose scope it is stays undecided |
+| Issues naming the same scopes (`같은 범위를 내는 이슈`) | Pairs of issues naming the same scope, by the rules of scope notices, at least one of them with a snapshot. Whose scope it is stays undecided |
 
 ### Reading the rest
 
@@ -41,11 +40,12 @@ The output is in Korean, as everything Coflight posts is, in this order:
   doc's readers can see that project.
 - Under way, an issue not started that records no branch is planned work, like a roadmap item, so only
   their count shows.
-- The last record is the timeline's last status change or comment, so a publish refreshing the snapshot
-  does not change it. The last run shows only for issues an agent or squad holds.
-- The published column shows the scopes of a snapshot that holds, and the agent sessions that published
-  the work while their publish holds ([Publish work before you push](local-sessions.md#publish-work-before-you-push)).
-- An expired publish is work whose checkout did not publish again by the time its last publish promised.
+- The last record is the timeline's last status change or comment, so a publish writing the snapshot does
+  not change it. The last run shows only for issues an agent or squad holds.
+- The published column shows the scopes of the issue's snapshot with the agent sessions that last
+  published it, and its planned scopes
+  ([Publish work before you push](local-sessions.md#publish-work-before-you-push)). A snapshot holds while
+  its issue is unfinished, so whether its work is still going shows by its status, assignee and runs.
 - An item issue the roadmap still plans, in progress with no sub-issue in progress, gets "진행 중인 하위
   이슈 없음" in its status column: the work under it finished and the item waits for the next. Sub-issues
   outside the gathered projects are not seen.
@@ -67,7 +67,5 @@ coflight work-in-flight --project <project> --doc <doc id>       # rewrite that 
   overwritten. What is added by hand is lost when changed facts rewrite the doc, so leave notes on issues.
 - If a write is refused because someone else edited the same paragraph meanwhile, run it again.
 - Delete a doc on the Multica web app: Multica lets no CLI sign-in delete docs.
-- It gathers only when called. A doc is a copy from that moment, so run the `--doc` command from the same
-  cron or launchd job as the periodic publish, and readers do not see a stale copy
-  ([Adopt Coflight in a repository](repository-contract.md#adopt-coflight-in-a-repository)). That job's
-  `PATH` must find `multica`.
+- It gathers only when called. A doc is a copy from that moment, so rewrite it as often as its readers
+  need a fresh one, by hand or from a scheduled job whose `PATH` finds `coflight` and `multica`.
