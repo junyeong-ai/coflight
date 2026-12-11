@@ -131,9 +131,10 @@ positions, each issue's comments since Coflight's last report arrive again.
 ## Publish work before you push
 
 Unpushed work is invisible to other issues. `coflight publish` writes the scopes this branch changes to its
-issue's metadata, as a snapshot. The repository's git hooks call it each time the branch changes
-([Adopt Coflight in a repository](repository-contract.md#adopt-coflight-in-a-repository)); run it by hand the
-same way.
+issue's metadata, as a snapshot. Whatever the repository runs when the branch changes calls it, usually its
+git hooks as `coflight publish --hook`
+([Adopt Coflight in a repository](repository-contract.md#adopt-coflight-in-a-repository)); run it by hand to
+see what it does.
 
 ```sh
 coflight publish
@@ -154,14 +155,16 @@ sequenceDiagram
     Note over C,O: withdrawn in its thread once they share no scope
 ```
 
-- A snapshot holds while its issue is unfinished. It is shown to other issues naming the same scopes, and
-  in the workspace's [work in flight](work-in-flight.md). A finished issue's snapshot is compared with
-  nothing.
+- A snapshot holds while its issue is unfinished, and nothing renews it. It is shown to other issues
+  naming the same scopes, and in the workspace's [work in flight](work-in-flight.md). A finished issue's
+  snapshot is compared with nothing.
 - A publish writes only when the base commit, the scopes or the agent sessions changed; otherwise it says
   the snapshot is unchanged. It reads the working tree, so a publish by hand shows edits not yet committed.
-- A snapshot names the agent sessions of the publish that wrote it. A git hook run by an agent's commit
-  runs in that agent's session, so the snapshot names it; a publish outside any session names none.
-- The hook runs on every commit and the commit waits for it, so keep the scopes command fast.
+- A snapshot keeps the agent sessions that last published it. A git hook run by an agent's commit runs
+  in that agent's session, so the snapshot names it. A publish outside any session, such as a scheduler's,
+  keeps the sessions the snapshot has; one in a Multica run names none.
+- A git hook runs on every commit and the commit waits for it, so keep the scopes command fast. `--hook`
+  stops at its deadline and says so on standard error.
 - Each worktree's hooks publish that worktree. `coflight publish --all` publishes every worktree of the
   clone at once, running the scopes command in each in turn.
 - It writes to the issue the current branch records. On a branch no issue records, it prints one line
@@ -409,9 +412,11 @@ whole output.
   nothing.
 - A `work` verb called again with the same values writes nothing new, so tooling may call the verb that
   fits now on every pass.
-- `coflight publish` writes only what changed, so a git hook calls it on every commit, merge and rewrite as
-  `coflight publish >/dev/null`. On a branch no issue records, a detached HEAD or the base branch it prints
-  one line on standard output and exits 0; a failure goes to standard error with exit status 1.
+- `coflight publish --hook` is what a git hook calls on every commit, merge and rewrite. It prints nothing
+  on standard output, writes one line to standard error for a failure, and always exits 0; a branch no
+  issue records is no failure.
+- Without `--hook`, a branch no issue records, a detached HEAD or the base branch prints one line on
+  standard output and exits 0, and a failure exits 1.
 
 | Exit status | Meaning |
 |---|---|

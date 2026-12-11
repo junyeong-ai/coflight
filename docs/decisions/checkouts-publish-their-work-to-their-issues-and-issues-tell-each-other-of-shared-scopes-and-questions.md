@@ -72,6 +72,10 @@ On 2026-12-10 the maintainer dropped changed paths from the snapshot; why is in
   가치는 아직 입증되지 않은 범위 알림(2026-12-10까지 12건)에 달려 있다. 두 작업 모두 지금 매번 실패하고 있다. 어떻게 할까?"
 - Chosen: "지금 재설계를 시작"
 
+Of the two jobs, one repository's exited 1 on every run because one of its worktrees was on a branch that renamed the
+file its scopes command runs, a state that lasts only while that repository moves to Coflight; the other's failures had
+no cause recorded. The maintainer then said:
+
 > 지금 측정되었거나 우리가 다양한 시나리오 관점으로 심층 분석 규명해서 지금 장기적 관점으로 부채를 남기지 않고 최적으로 재설계
 > 하자
 
@@ -79,7 +83,7 @@ The session read the board on 2026-12-11, 703 issues:
 
 | Measured | Count |
 |---|---|
-| Snapshots on unfinished issues | 10, of which 5 had expired while their work was in progress |
+| Snapshots on unfinished issues | 10, of which 5 had expired though their issues were in progress or blocked |
 | Snapshots on finished issues | 86 of 96 |
 | Snapshots naming an agent session | 0 of 96 |
 | Take-overs | 0 |
@@ -87,7 +91,7 @@ The session read the board on 2026-12-11, 703 issues:
 
 - Question: "측정 결과 시간 만료가 진행 중 스냅숏의 절반(10개 중 5개)을 범위 비교에서 빼고 있고, take-over는 0건이다. 게시를
   어떻게 재설계할까?"
-- Options: "바뀔 때 게시 + 일의 수명 (권장)", "Coflight hook이 바뀔 때 게시", "스냅숏·범위 알림을 접는다"
+- Options: "바뀔 때 게시 + 일의 수명 (권장)", "Coflight hook이 바뀜 때 게시", "스냅숏·범위 알림을 접는다"
 - Chosen: "바뀔 때 게시 + 일의 수명 (권장)"
 
 ## Decision
@@ -96,13 +100,13 @@ The session read the board on 2026-12-11, 703 issues:
    and read unseen comments. People and repository tooling decide when to call them. Coflight runs no daemon.
 2. **A checkout publishes its work to the issue's metadata as a snapshot whenever its branch changes, before a
    push.**
-   - A snapshot holds the scopes the branch changes and the agent sessions of the publish that wrote it. It holds no
-     paths.
+   - A snapshot holds the scopes the branch changes and the agent sessions that last published it. It holds no paths.
    - Its lifetime is the work's: it holds while its issue is unfinished, and nothing expires it. `coflight publish
      --clear`, `coflight work land` and `drop`, and branch facts that say landed or dropped withdraw it. Coflight
      compares a finished issue's snapshot with nothing and shows it nowhere.
-   - Repositories publish from their git hooks `post-commit`, `post-merge` and `post-rewrite`. A publish writes only
-     what changed, so no periodic job is needed. Planned scopes declare the work before its first commit.
+   - A checkout publishes when its branch changes, from whatever the repository runs: its git hooks `post-commit`,
+     `post-merge` and `post-rewrite` do it, and a scheduler works too. Nothing renews a snapshot, so a publish writes
+     only what changed. Planned scopes declare the work before its first commit.
    - Whichever checkout of the branch publishes writes the snapshot; no checkout takes the work over from another.
    - Any checkout of the same repository can clear an issue's snapshot and withdraw its notices by naming the issue,
      finished issues included.
@@ -127,12 +131,16 @@ The session read the board on 2026-12-11, 703 issues:
 
 ## Consequences
 
-- A repository that installs the hooks shows each branch's scopes from its first commit until it lands or is dropped.
-  A checkout that does not publish shows only through its issue's status and comments.
+- How a repository triggers publishing is its own choice. Its git hooks `post-commit`, `post-merge` and
+  `post-rewrite` show each branch's scopes from its first commit until it lands or is dropped, name the agent sessions
+  of commits made in them, publish from every clone and run checkout that has them, and keep no process alive. A
+  scheduler works too, since nothing needs renewing, but it shows a change later and names no session of its own,
+  keeping those an earlier publish recorded.
+- A checkout that does not publish shows only through its issue's status and comments.
 - Work that pauses keeps its snapshot. Whether it is still going shows by its status, assignee and runs, not by its
   snapshot.
-- A commit waits for the publish its hook runs, as long as the scopes command and Multica take. Edits not yet committed
-  show at the next commit, or at a publish by hand.
+- A commit waits for the publish its hook runs, which ends within a bounded time and never fails the commit. Edits not
+  yet committed show at the next commit, or at a publish by hand.
 - Two checkouts of one branch overwrite each other's snapshot; the last to publish is shown.
 - No file name leaves for the workspace. The repository names the scopes, so it decides what is exposed.
 - Scope notices and questions post under the name of the person who published or asked. Multica notifies people by its
@@ -154,7 +162,7 @@ The session read the board on 2026-12-11, 703 issues:
 | Have answers posted on the asking issue | The person answering must go to another issue, and a Multica run started by a comment can reply only in that comment's thread |
 | Use inbox read state as the read position | What a person read and what an agent was shown mix, and marking read changes the person's inbox |
 | Add a read that leaves the read position | More CLI, and the caller must decide which consumer marks comments read |
-| Keep time validity, renewed by a periodic job | Liveness is bound to the machine the job runs on, a snapshot of work in progress expires falsely when the job stops, and the job's failures go unseen |
+| Keep time validity, renewed by a periodic job | Liveness by time dropped half of the snapshots of work in progress from comparison, a job publishes outside any agent session so no snapshot names one, and a job covers only the machine it runs on |
 | Publish from Coflight's agent CLI hook when the branch changes | Adds latency to the agent's tool calls, and misses commits made outside a session |
 | Drop snapshots and scope notices | Loses the only signal of overlap between checkouts before the 2026-12-20 measurement judges it |
 
