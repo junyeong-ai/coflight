@@ -1,0 +1,199 @@
+# Write the repository contract
+
+A repository declares in `coflight.toml` what Coflight follows: the commands that print its scopes, its
+roadmap items and its branch facts, and an unattended run's setup commands and writable paths.
+
+- The format is what `coflight schema coflight-toml.v0.schema.json` prints for the installed version.
+- That schema holds each field's values and defaults, and the environment variables and standard input
+  each command receives.
+
+## Where the contract is read
+
+The contract is read from commits already made. A `coflight.toml` changed on a branch applies only once the
+change reaches the base branch, so no branch widens the contract alone.
+
+| Section | Used by | Read at |
+|---|---|---|
+| `[scopes]` | `coflight publish` | The base commit. The command itself runs in the working tree |
+| `[roadmap]` | `coflight roadmap` | The head of the base branch |
+| `[branches]` | `coflight branches` | The head of the base branch |
+| `[[setup]]`, `[[writable]]` | The wrappers, in a Multica run | The base commit |
+
+## Adopt Coflight in a repository
+
+Adopt it one step at a time, as far as you need; the first step alone already shows the work on the board.
+
+- Commit the contract with the repository's tooling, through review, into the base branch.
+- `coflight publish`, `coflight roadmap` and `coflight branches` fail, saying why, when they cannot read
+  the contract.
+
+1. **Link work to issues.** The repository's tooling that starts work, hands it to review and lands it
+   calls `coflight work start`, `review`, `wait`, `land` and `drop` at each of those moments
+   ([Move work with the work verbs](local-sessions.md#move-work-with-the-work-verbs)). For work under no
+   roadmap item, it passes a brief saying why the work is done
+   ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
+2. **Publish unpushed work.** Declare [scopes](#declare-scopes), and publish from cron or launchd on the
+   machines people work on. Rewriting the work in flight doc in the same job keeps its readers off a stale
+   copy. That job's `PATH` must find `coflight` and `multica`.
+
+   ```sh
+   # crontab: every 10 minutes, publish every worktree of this clone and rewrite the work in flight doc
+   */10 * * * * cd /path/to/clone && coflight publish --all --valid-for 30m; coflight work-in-flight --project App --doc <doc id>
+   ```
+
+3. **Let sessions hear the board.** Hook `coflight new-comments --hook` into the agent CLI to bring the
+   board's comments into the session ([Watch and steer](local-sessions.md#watch-and-steer)). The session's
+   agent runs `coflight ask` and `coflight note` from the shell to ask another issue or record an agreement
+   ([Ask another issue](local-sessions.md#ask-another-issue)).
+4. **Put the roadmap on the board.** Declare the [roadmap command](#declare-the-roadmap), and run
+   `coflight roadmap` on every change to the base branch.
+5. **Derive progress from git.** Declare the [branch facts command](#declare-branch-facts), and run
+   `coflight branches` from the same periodic job as the publish.
+6. **Validate before it lands.** The repository's gate passes the contract and the commands' output to
+   `coflight validate` ([Validate before it lands](#validate-before-it-lands)).
+
+## Validate before it lands
+
+`coflight validate` judges a document as Coflight does when it reads that format, so a gate refuses before
+landing what Coflight would refuse later.
+
+- It applies the rules a JSON Schema cannot hold too, reports every problem, and exits 1 when there is one.
+- With `--format json`, it reports each broken rule as a rule code, the items it is broken in and where
+  ([What repository tooling relies on](local-sessions.md#what-repository-tooling-relies-on)).
+
+```sh
+coflight validate coflight-toml.v0.schema.json < coflight.toml
+scripts/roadmap-items < /dev/null | coflight validate coflight-roadmap-items.v1.schema.json
+```
+
+## Declare scopes
+
+A scope is a name [`coflight publish`](local-sessions.md#publish-work-before-you-push) puts in the issue's
+snapshot; the repository decides what it means. Declare the command that prints scopes.
+
+```toml
+[scopes]
+run = "scripts/scopes"
+timeout = "30s"
+prefixes = ["api:", "unit:payments/"]
+```
+
+- The command receives the changed paths and prints the scopes, one per line. It may derive them from the
+  paths, or read those declared in the repository's plan file; reading a plan file shows the scopes before
+  any edit.
+- Scopes are compared across repositories within a project, so a repository that provides an API and one
+  that uses it name that API with the same scope.
+- The command runs in the working tree, so a branch can change it. `prefixes` is read at the base commit,
+  so with prefixes declared, no branch widens its scopes alone.
+- A snapshot holds the scopes, not the changed paths. Everyone who can see the issue sees the scope names,
+  so never print a name that must not be shown.
+- A branch that left the base branch before the contract arrived prints no scopes until it merges the base
+  branch or rebases onto it.
+
+## Declare the roadmap
+
+A repository that keeps its roadmap in git declares the command that prints its items.
+[`coflight roadmap`](local-sessions.md#put-the-roadmap-on-the-board) keeps one not-yet-started issue per
+item. A repository with no roadmap of its own declares none; its roadmap is its Multica issues.
+
+```toml
+[roadmap]
+run = "scripts/roadmap-items"
+timeout = "1m"
+```
+
+- The command reads the roadmap at the fetched commit of the base branch
+  (`git show "$COFLIGHT_BASE_BRANCH_HEAD:<path>"`). What it receives and prints:
+  [What repository tooling relies on](local-sessions.md#what-repository-tooling-relies-on).
+- `title` and `brief` are what people read on the board; the spec goes in `source`
+  ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
+- The repository decides what one item is; one piece of work that can start on its own per item works
+  best. A changed key creates a new issue under the new key, so answer the old key `dropped` or `unknown`.
+- `done` and `dropped` take a `reason`: one line saying why it ended, holding a link a person opens
+  without a checkout, such as the pull request that landed it. Coflight puts that line in the comment it
+  leaves when it closes the issue; without it, the comment says only that the item was done or dropped.
+- `refs` are other names the repository's tooling knows an item by. Tooling on a branch that knows only
+  the plan's slug puts the slug in `refs`, and puts the work under that item with
+  `coflight work start --parent <slug>`.
+- The gate passes the command's output to `coflight validate coflight-roadmap-items.v1.schema.json`. It
+  checks rules a JSON Schema cannot hold, such as a key listed twice and [`[scopes]` prefixes](#declare-scopes).
+  Whether every key received was answered needs the board, so it is not checked.
+
+**Done or dropped, when finished plans vanish from the file.** Tell the two apart from git history:
+
+- Have the commit that takes an item out of the plan record the result in a fixed form, such as a
+  `Roadmap-Item: sign-in done` trailer, and hold that form with the gate. The command then answers without
+  parsing commit message prose.
+- When it cannot tell, it answers `unknown`. That issue closes once all its sub-issues are finished, or a
+  person closes it. An item taken out of the plan because it lost its schedule is `unknown` too.
+
+```json
+{"version": 1, "items": [
+  {"state": "planned", "key": "sign-in", "title": "로그인: 이메일로 받은 링크로 로그인할 수 있다",
+   "source": "https://example.com/acme/app/blob/main/ROADMAP.md#sign-in",
+   "brief": {"background": ["지금은 비밀번호로만 로그인해서, 비밀번호를 잊으면 재설정부터 해야 한다."],
+             "goal": ["로그인 화면에서 이메일을 넣으면 받은 링크로 바로 로그인한다."],
+             "non_goals": ["비밀번호 로그인은 그대로 둔다."],
+             "impact": ["앱 사용자", "인증 API"],
+             "acceptance_criteria": ["이메일로 받은 링크로 로그인된다.", "한 번 쓴 링크로는 다시 로그인되지 않는다."]},
+   "scopes": ["api:auth"], "refs": ["plan-auth"]},
+  {"state": "done", "key": "export", "reason": "[#42](https://example.com/acme/app/pull/42)로 반영했습니다."}
+]}
+```
+
+## Declare branch facts
+
+A repository that derives from git where each branch's work stands declares the command that prints it,
+branch by branch. `coflight branches` brings each branch's issue there by the rules of the `coflight work`
+verbs. A repository whose tooling calls the verbs as the work moves declares none.
+
+```toml
+[branches]
+run = "scripts/branch-facts"
+timeout = "1m"
+```
+
+- What the command receives and prints:
+  [What repository tooling relies on](local-sessions.md#what-repository-tooling-relies-on).
+- It answers one `state` per branch received; each `state` moves the issue as the work verb of the same
+  name does. `message` is the comment's first line
+  ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
+- A branch this checkout does not know, or cannot judge, is `unknown`. A missing branch alone is no reason
+  for `dropped`.
+- A landed answer is trusted: the repository, which knows the signals, judges landing.
+- Answer a branch's `state` from one place only. When two checkouts answer differently, the later run
+  wins; a checkout that does not know the branch answers `unknown`.
+
+```json
+{"version": 1, "branches": [
+  {"state": "review", "branch": "feature/reset", "round": 2, "pull_request": "https://example.com/acme/app/pull/12"},
+  {"state": "waiting", "branch": "feature/export", "message": "결정 기록의 수락을 기다린다"},
+  {"state": "unknown", "branch": "feature/spike"}
+]}
+```
+
+## Declare setup commands and writable paths
+
+A repository that uses unattended Multica runs ([multica-runs.md](multica-runs.md)) declares the commands
+that prepare a fresh checkout, and the paths outside the workdir that the agent's commands may write.
+
+- The wrapper runs the setup commands in the run's checkout, outside the sandbox, before the agent starts.
+- The wrapper opens the writable paths in the run's sandbox.
+- Local sessions read neither.
+
+```toml
+version = 0
+
+# Run in order at the checkout's root, outside the sandbox, before the agent starts.
+[[setup]]
+run = "npm ci"
+timeout = "15m"
+
+# A path the agent's commands may write outside the workdir and the temporary folder, such as a tool's cache.
+[[writable]]
+path = "~/.npm"
+```
+
+- A tool that writes to a different place on each OS gets both paths (`~/Library/pnpm/store` and
+  `~/.local/share/pnpm/store`). A path missing on the machine does not hold the run.
+- The home directory or root as a whole, relative paths and patterns are refused.
