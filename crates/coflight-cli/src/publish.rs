@@ -1,6 +1,6 @@
 //! `coflight publish`: writes what this checkout holds of its issue's work to the issue as a
-//! snapshot, outside any agent CLI. The repository's tooling calls it as often as it likes; it
-//! writes only what changed, or what is about to expire.
+//! snapshot, outside any agent CLI. The repository's git hooks call it whenever the branch
+//! changes; it writes only what changed.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -20,33 +20,26 @@ use coflight_multica::{
     StatusCatalog,
 };
 use coflight_process::{Captured, output_within};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 
-use crate::agent_cli::RanIn;
+use crate::agent_cli::{RanIn, Sessions};
 use crate::base_branch::{self, BaseBranch, BaseBranchError};
 use crate::base_commit::{Base, BaseError};
 use crate::git::{CommitSha, Git, GitError};
-use crate::in_zone::{self, InZone};
+use crate::in_zone::InZone;
 use crate::issue_branch::{self, BranchError, OnBranch};
 use crate::output;
 use crate::planned_scopes::{self, DeclareError, Declared, Planned};
 use crate::scope_notice::{self, NoticeError, Notices};
-use crate::snapshot::{
-    self, CheckoutId, Oversized, Published, PublishedIn, Scope, ScopesFrom, Snapshot,
-};
+use crate::snapshot::{self, Oversized, Published, Scope, ScopesFrom, Snapshot};
 use crate::timeout::Failed;
 
 /// What a publish is asked to do.
 #[derive(Debug, Clone)]
 pub(crate) enum Publishing {
-    /// Write the checkout's work, holding for `valid_for`. `issue` names the issue to record the
-    /// current branch for when neither records anything yet; `take_over` writes even over another
-    /// checkout's snapshot that still holds.
-    Work {
-        valid_for: SignedDuration,
-        issue: Option<String>,
-        take_over: bool,
-    },
+    /// Write the checkout's work when it changed. `issue` names the issue to record the current
+    /// branch for when neither records anything yet.
+    Work { issue: Option<String> },
     /// Remove the issue's snapshot, whichever checkout wrote it, and withdraw the scope notices it
     /// put on other issues, finished or not: `issue`'s, from any checkout of its repository, or
     /// else the one the current branch records.
@@ -69,10 +62,9 @@ pub(crate) enum Outcome {
     Cleared { key: IssueKey, notices: Notices },
     /// The issue's planned scopes were declared.
     Planned { key: IssueKey, declared: Declared },
-    /// The snapshot says the same and holds long enough, so nothing was written.
+    /// The snapshot already says the same, so nothing was written.
     Unchanged {
         key: IssueKey,
-        until: Timestamp,
         notices: Notices,
         /// How many changed paths the scopes command was not given, their names holding a line
         /// break.
@@ -110,9 +102,6 @@ impl Outcome {
                 Nothing::Finished { key } => Skip::Finished {
                     issue: key.to_string(),
                 },
-                Nothing::HandedOver { key } => Skip::HandedOver {
-                    issue: key.to_string(),
-                },
                 Nothing::Gone => Skip::Gone,
             }),
             Self::Cleared { key, notices } => WorktreeOutcome::Cleared {
@@ -126,12 +115,10 @@ impl Outcome {
             },
             Self::Unchanged {
                 key,
-                until,
                 notices,
                 unlisted,
             } => WorktreeOutcome::Unchanged {
                 issue: key.to_string(),
-                valid_until: *until,
                 paths_with_line_breaks: *unlisted,
                 notices: notices.reported(),
             },
@@ -142,7 +129,6 @@ impl Outcome {
                 unlisted,
             } => WorktreeOutcome::Published {
                 issue: key.to_string(),
-                valid_until: snapshot.valid_until,
                 scopes: match snapshot.scopes_from {
                     ScopesFrom::Command => PublishedScopes::Command {
                         names: snapshot.scopes.keys().map(ToString::to_string).collect(),
@@ -166,7 +152,7 @@ impl Outcome {
     }
 }
 
-/// Why there is nothing to publish, which a periodic publish meets on any branch.
+/// Why there is nothing to publish, which a git hook's publish meets on a branch no issue records.
 #[derive(Debug)]
 pub(crate) enum Nothing {
     Detached,
@@ -188,10 +174,6 @@ pub(crate) enum Nothing {
     Finished {
         key: IssueKey,
     },
-    /// This checkout handed the issue over to another.
-    HandedOver {
-        key: IssueKey,
-    },
     /// The worktree's directory was removed without telling git, which still lists it.
     Gone,
 }
@@ -211,8 +193,6 @@ pub(crate) enum PublishError {
     Base(#[from] BaseError),
     #[error("cannot hold this worktree to publish: {0}")]
     Hold(io::Error),
-    #[error("cannot make this clone's id: {0}")]
-    Id(getrandom::Error),
     #[error(transparent)]
     Scopes(#[from] ScopesUnread),
     #[error(transparent)]
@@ -224,12 +204,6 @@ pub(crate) enum PublishError {
     PlannedUnreadable { key: IssueKey, reason: String },
     #[error(transparent)]
     Oversized(#[from] Oversized),
-    #[error("a snapshot valid for {0:#} would hold past the last time Coflight can write")]
-    TooLong(SignedDuration),
-    #[error(
-        "{key} is published from another checkout, whose snapshot holds for {left:#} more; publish with --take-over to publish it from here, or remove its snapshot with --clear"
-    )]
-    HeldElsewhere { key: IssueKey, left: SignedDuration },
     #[error(
         "{key} records `{recorded}` as its branch: publish it from there, or, if its work moved to `{branch}`, move the record here with `coflight work start --issue {key} --rebind`"
     )]
@@ -351,26 +325,21 @@ impl WorktreeOutcomes {
     }
 }
 
-/// Publishes the work of every worktree of the clone `git` is in whose branch an issue records,
-/// holding for `valid_for`, at `now`, from where `ran_in` says. What the worktrees share is read of
-/// Multica once: the status catalog, the unfinished issues that record the repository, and each
-/// project's repositories and unfinished issues. A worktree that cannot be published does not keep the others from it.
+/// Publishes the work of every worktree of the clone `git` is in whose branch an issue records, at
+/// `now`, from where `ran_in` says. What the worktrees share is read of Multica once: the status
+/// catalog, the unfinished issues that record the repository, and each project's repositories and
+/// unfinished issues. A worktree that cannot be published does not keep the others from it.
 /// Worktrees are published one after another: most of a publish is the repository's scopes command,
 /// so publishing several at once takes no less of a loaded host, contends with the agents on it and
 /// runs the repository's command concurrently; a slow publish is made lighter in that command.
 pub(crate) fn publish_all(
     git: &Git,
     multica: &Multica,
-    valid_for: SignedDuration,
     ran_in: RanIn,
     now: Timestamp,
 ) -> Result<WorktreeOutcomes, PublishError> {
     let mut reads = Reads::new(multica, git, ran_in)?;
-    let publishing = Publishing::Work {
-        valid_for,
-        issue: None,
-        take_over: false,
-    };
+    let publishing = Publishing::Work { issue: None };
     Ok(WorktreeOutcomes(
         git.worktrees()?
             .into_iter()
@@ -521,21 +490,9 @@ fn publish_worktree(
         }
     }
     match publishing {
-        Publishing::Work {
-            valid_for,
-            issue,
-            take_over,
-        } => work(
-            git,
-            reads,
-            branch,
-            *valid_for,
-            issue.as_deref(),
-            *take_over,
-            now,
-        ),
+        Publishing::Work { issue } => work(git, reads, branch, issue.as_deref(), now),
         Publishing::Clear { issue } => match about(reads, issue.as_deref(), branch)? {
-            Ok(issue) => clear(reads, &issue, now),
+            Ok(issue) => clear(reads, &issue),
             Err(nothing) => Ok(Outcome::Nothing(nothing)),
         },
         Publishing::Planned { issue, scopes } => match about(reads, issue.as_deref(), branch)? {
@@ -600,15 +557,12 @@ fn plan(
 }
 
 /// Publishes the work of the worktree `git`, on `branch`, on the issue `asked` names, recording
-/// the branch for it, or else on the one the branch records, valid for `valid_for` from `now`, over
-/// another checkout's snapshot that still holds when `take_over`.
+/// the branch for it, or else on the one the branch records, at `now`.
 fn work(
     git: &Git,
     reads: &mut Reads<'_>,
     branch: Option<String>,
-    valid_for: SignedDuration,
     asked: Option<&str>,
-    take_over: bool,
     now: Timestamp,
 ) -> Result<Outcome, PublishError> {
     let Some(branch) = branch else {
@@ -632,41 +586,15 @@ fn work(
     if let Planned::Unreadable(reason) = Planned::of(&issue) {
         return Err(PublishError::PlannedUnreadable { key, reason });
     }
-    let me = checkout_id(git)?;
-    let earlier = Published::of(&issue, now);
-    if !take_over {
-        if let Some(earlier) = earlier.snapshot()
-            && earlier.handed_over.contains(&me)
-        {
-            return Ok(Outcome::Nothing(Nothing::HandedOver { key }));
-        }
-        if let Published::Current(earlier) = &earlier
-            && earlier.checkout != me
-        {
-            return Err(PublishError::HeldElsewhere {
-                key,
-                left: SignedDuration::from_secs(earlier.valid_until.duration_since(now).as_secs()),
-            });
-        }
-    }
     let base = Base::read(git, base_branch)?;
-    let valid_until = now
-        .checked_add(valid_for)
-        .map_err(|_| PublishError::TooLong(valid_for))?;
     let observed = observe(git, &base, &key, &branch)?;
     issue_branch::record(reads.multica, &issue, &branch, &reads.repository)?;
     let unlisted = observed.unlisted;
+    let earlier = Published::of(&issue);
     let earlier = earlier.snapshot();
-    let published_in = PublishedIn::after(&reads.ran_in, earlier, &me, now, valid_until);
-    let snapshot = observed.snapshot(
-        earlier,
-        me,
-        &base.commit,
-        (now, valid_until),
-        take_over,
-        published_in,
-    );
-    let (written, notices) = write(reads, &issue, snapshot, earlier, valid_for, now)?;
+    let sessions = snapshot::sessions_after(&reads.ran_in, earlier);
+    let snapshot = observed.snapshot(earlier, &base.commit, now, sessions);
+    let (written, notices) = write(reads, &issue, snapshot, earlier)?;
     Ok(match written {
         Written::Now(snapshot) => Outcome::Published {
             key,
@@ -674,9 +602,8 @@ fn work(
             notices,
             unlisted,
         },
-        Written::Before(until) => Outcome::Unchanged {
+        Written::Before => Outcome::Unchanged {
             key,
-            until,
             notices,
             unlisted,
         },
@@ -687,25 +614,23 @@ fn work(
 enum Written {
     /// It wrote this one.
     Now(Box<Snapshot>),
-    /// The issue's snapshot already said the same and holds until then, so it wrote nothing.
-    Before(Timestamp),
+    /// The issue's snapshot already said the same, so it wrote nothing.
+    Before,
 }
 
-/// Writes `snapshot` for `issue`, whose metadata holds `earlier`, unless that says the same and
-/// wants no renewal ([`Snapshot::wants_renewal`]), bringing up to date the scope notices on
-/// the issues it is compared with. When it is about to post a new notice, it writes the snapshot
-/// naming that issue first, so that a notice posted and then not recorded is looked for.
+/// Writes `snapshot` for `issue`, whose metadata holds `earlier`, unless that says the same
+/// ([`Snapshot::says_the_same`]), bringing up to date the scope notices on the issues it is
+/// compared with. When it is about to post a new notice, it writes the snapshot naming that issue
+/// first, so that a notice posted and then not recorded is looked for.
 fn write(
     reads: &mut Reads<'_>,
     issue: &Issue,
     mut snapshot: Snapshot,
     earlier: Option<&Snapshot>,
-    valid_for: SignedDuration,
-    now: Timestamp,
 ) -> Result<(Written, Notices), PublishError> {
     let others = reads.beside(issue)?;
     let mut stored = earlier.cloned();
-    let intended = scope_notice::intend(issue, &mut snapshot, &others, now);
+    let intended = scope_notice::intend(issue, &mut snapshot, &others);
     if intended {
         let json = snapshot.written()?;
         reads
@@ -713,23 +638,16 @@ fn write(
             .set_metadata(&issue.id, snapshot::KEY, &json)?;
         stored = Some(snapshot.clone());
     }
-    let notices = scope_notice::compare(
-        reads.multica,
-        issue,
-        &mut snapshot,
-        &others,
-        &reads.ran_in,
-        now,
-    );
+    let notices =
+        scope_notice::compare(reads.multica, issue, &mut snapshot, &others, &reads.ran_in);
     let json = snapshot.written()?;
     if let Some(stored) = stored
-        && snapshot.same_work(&stored)
-        && !stored.wants_renewal(&snapshot, now, valid_for)
+        && snapshot.says_the_same(&stored)
     {
         let written = if intended {
             Written::Now(Box::new(stored))
         } else {
-            Written::Before(stored.valid_until)
+            Written::Before
         };
         return Ok((written, notices));
     }
@@ -742,13 +660,9 @@ fn write(
 /// Withdraws the scope notices `issue` keeps live on the issues it is compared with, recorded or
 /// not, and then removes its snapshot. While a notice could not be withdrawn, the snapshot stays,
 /// naming the issues it is on.
-pub(crate) fn clear(
-    reads: &mut Reads<'_>,
-    issue: &Issue,
-    now: Timestamp,
-) -> Result<Outcome, PublishError> {
+pub(crate) fn clear(reads: &mut Reads<'_>, issue: &Issue) -> Result<Outcome, PublishError> {
     let key = issue.key.clone();
-    let published = Published::of(issue, now);
+    let published = Published::of(issue);
     let mut kept = published.snapshot().cloned();
     let (mut told, mut telling) = kept
         .as_ref()
@@ -793,27 +707,17 @@ struct Observed {
 }
 
 impl Observed {
-    /// The snapshot `me` publishes of this work on `base`, after `earlier`, from the first to the
-    /// second of `holding`, recording `published_in`: each scope keeps when an earlier snapshot
-    /// first named it, and the earlier holder joins the clones the issue was taken over from when
-    /// `me` takes it over.
+    /// The snapshot of this work on `base` published at `now`, after `earlier`, recording
+    /// `sessions`: each scope keeps when an earlier snapshot first named it.
     fn snapshot(
         self,
         earlier: Option<&Snapshot>,
-        me: CheckoutId,
         base: &CommitSha,
-        holding: (Timestamp, Timestamp),
-        take_over: bool,
-        published_in: Option<PublishedIn>,
+        now: Timestamp,
+        sessions: Sessions,
     ) -> Snapshot {
-        let (now, valid_until) = holding;
         Snapshot {
-            handed_over: handed_over(earlier, &me, take_over),
-            told: earlier.map_or_else(BTreeMap::new, |earlier| earlier.told.clone()),
-            telling: earlier.map_or_else(BTreeMap::new, |earlier| earlier.telling.clone()),
-            checkout: me,
             published_at: now,
-            valid_until,
             base: base.clone(),
             scopes: self
                 .scopes
@@ -827,7 +731,9 @@ impl Observed {
                 })
                 .collect(),
             scopes_from: self.scopes_from,
-            published_in,
+            sessions,
+            told: earlier.map_or_else(BTreeMap::new, |earlier| earlier.told.clone()),
+            telling: earlier.map_or_else(BTreeMap::new, |earlier| earlier.telling.clone()),
         }
     }
 }
@@ -868,29 +774,11 @@ fn observe(git: &Git, base: &Base, key: &IssueKey, branch: &str) -> Result<Obser
     })
 }
 
-/// The clones the issue was taken over from once `me` publishes it after `earlier`: the earlier
-/// holder joins them when `me` takes it over, and `me` leaves them.
-fn handed_over(
-    earlier: Option<&Snapshot>,
-    me: &CheckoutId,
-    take_over: bool,
-) -> BTreeSet<CheckoutId> {
-    let mut handed_over = earlier.map_or_else(BTreeSet::new, |earlier| earlier.handed_over.clone());
-    if let Some(earlier) = earlier
-        && take_over
-        && earlier.checkout != *me
-    {
-        handed_over.insert(earlier.checkout.clone());
-    }
-    handed_over.remove(me);
-    handed_over
-}
-
 /// Holds this worktree for one publish or work call, waiting while another holds it rather than
 /// writing nothing: a caller such as a landing script takes a call that ends for its request, and
-/// the other call may be a timer's publish that does not do what this one was asked. The wait ends
-/// with that call, which the time limits of the commands it runs bound, and the lock goes with the
-/// process, so a call that dies holds nothing.
+/// the other call may be a git hook's publish that does not do what this one was asked. The wait
+/// ends with that call, which the time limits of the commands it runs bound, and the lock goes
+/// with the process, so a call that dies holds nothing.
 pub(crate) fn hold(git: &Git) -> Result<File, PublishError> {
     let path = git.git_dir()?.join("coflight-publish.lock");
     let file = OpenOptions::new()
@@ -901,16 +789,6 @@ pub(crate) fn hold(git: &Git) -> Result<File, PublishError> {
         .map_err(PublishError::Hold)?;
     file.lock().map_err(PublishError::Hold)?;
     Ok(file)
-}
-
-/// This clone's id, made and kept in its git configuration the first time.
-fn checkout_id(git: &Git) -> Result<CheckoutId, PublishError> {
-    if let Some(kept) = git.local_config(CheckoutId::CONFIG)? {
-        return Ok(CheckoutId::kept(kept));
-    }
-    let made = CheckoutId::new().map_err(PublishError::Id)?;
-    git.set_local_config(CheckoutId::CONFIG, made.as_str())?;
-    Ok(made)
 }
 
 /// The issue `key` names, which records `branch` in the repository, or no branch yet and may record
@@ -1050,10 +928,6 @@ impl fmt::Display for Nothing {
             ),
             Self::BaseBranch { branch } => write!(f, "`{branch}` is the base branch."),
             Self::Finished { key } => write!(f, "{key} is finished."),
-            Self::HandedOver { key } => write!(
-                f,
-                "{key} was taken over from this checkout by another. Publish with --take-over to take it back."
-            ),
             Self::Gone => {
                 f.write_str("the worktree's directory is gone; `git worktree prune` forgets it.")
             }
@@ -1089,13 +963,11 @@ impl fmt::Display for InZone<'_, Outcome> {
             }
             Outcome::Unchanged {
                 key,
-                until,
                 notices: told,
                 unlisted,
             } => write!(
                 f,
-                "The snapshot of {key} is unchanged and holds until {}; nothing was written.{}{}",
-                in_zone::time(*until, self.zone),
+                "The snapshot of {key} is unchanged; nothing was written.{}{}",
                 Unlisted(*unlisted),
                 notices(told)
             ),
@@ -1112,13 +984,12 @@ impl fmt::Display for InZone<'_, Outcome> {
                     .collect();
                 write!(
                     f,
-                    "Published the snapshot of {key}: {}; it holds until {}.{}{}",
+                    "Published the snapshot of {key}: {}.{}{}",
                     match snapshot.scopes_from {
                         ScopesFrom::NoCommand => "no scopes, since the contract at its base commit declares no scopes command".to_owned(),
                         ScopesFrom::Command if scopes.is_empty() => "no scopes".to_owned(),
                         ScopesFrom::Command => format!("scopes {}", scopes.join(", ")),
                     },
-                    in_zone::time(snapshot.valid_until, self.zone),
                     Unlisted(*unlisted),
                     notices(told)
                 )
@@ -1155,7 +1026,6 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::agent_cli::Sessions;
     use crate::agent_cli::tests::{
         claude_code_session, codex_session, in_claude_code, in_codex, outside,
     };
@@ -1163,7 +1033,8 @@ mod tests {
     /// A `multica` holding one issue, APP-12, with no project, whose metadata is the files
     /// `meta-<key>` beside it and whose status is `status` when that file is there. A listing
     /// filtered by a branch or a repository lists APP-12 when it records that one in a status the
-    /// listing names, and adds what `branch-others` or `others` holds after a comma. A timeline is
+    /// listing names, and adds what `branch-others` or `others` holds after a comma; a listing by
+    /// the repository that names `done` adds what `done-others` holds too. A timeline is
     /// `timeline-<id>.json`, or none; a comment posted is saved in `posted-<n>` unless `refuse-post`
     /// is there, and one resolved leaves `resolved-<id>` unless `refuse-resolve` is there. Each call is appended to `calls`, and
     /// each metadata write to `writes` as its verb and key.
@@ -1194,10 +1065,10 @@ case "$1 $2" in
       *",$(cat "$dir/status" 2>/dev/null || echo todo),"*) listed="$(issue)" ;;
       *) listed='' ;;
     esac
-    listing() { rest="$(cat "$dir/$1" 2>/dev/null)"; [ -n "$listed" ] || rest="${rest#, }"; printf '{"issues": [%s%s], "has_more": false}' "$listed" "$rest"; }
+    listing() { rest=''; for file in "$@"; do rest="$rest$(cat "$dir/$file" 2>/dev/null)"; done; [ -n "$listed" ] || rest="${rest#, }"; printf '{"issues": [%s%s], "has_more": false}' "$listed" "$rest"; }
     case "$*" in
       *"$branch"*) listing branch-others ;;
-      *"$repository"*) listing others ;;
+      *"$repository"*) case "$statuses" in *,done,*) listing others done-others ;; *) listing others ;; esac ;;
       *) printf '{"issues": [], "has_more": false}' ;;
     esac ;;
   "issue timeline") cat "$dir/timeline-$3.json" 2>/dev/null || echo '[]' ;;
@@ -1285,15 +1156,12 @@ esac
     }
 
     fn at(minutes: i64) -> Timestamp {
-        "2026-12-04T10:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_mins(minutes)
+        "2026-12-04T10:00:00Z".parse::<Timestamp>().unwrap()
+            + jiff::SignedDuration::from_mins(minutes)
     }
 
-    fn work(take_over: bool) -> Publishing {
-        Publishing::Work {
-            valid_for: SignedDuration::from_mins(20),
-            issue: None,
-            take_over,
-        }
+    fn work() -> Publishing {
+        Publishing::Work { issue: None }
     }
 
     fn clearing(issue: Option<&str>) -> Publishing {
@@ -1312,200 +1180,115 @@ esac
     }
 
     #[test]
-    fn a_publish_writes_what_changed_renews_at_half_its_life_and_keeps_when_a_scope_was_first_named()
-     {
+    fn a_publish_writes_only_what_changed_and_keeps_when_a_scope_was_first_named() {
         let root = tempfile::tempdir().unwrap();
         let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
         fs::create_dir_all(work_tree.join("src/orders")).unwrap();
         fs::write(work_tree.join("src/orders/create.rs"), "fn create() {}").unwrap();
 
-        let outcome = publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        let outcome = publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         assert!(matches!(outcome, Outcome::Published { .. }), "{outcome:?}");
         let first = published(root.path());
-        assert_eq!(first.valid_until, at(20));
         let orders = Scope::of_line("area:orders").unwrap().unwrap();
-        assert_eq!(first.scopes.get(&orders), Some(&at(0)));
+        assert_eq!(
+            (first.published_at, first.scopes.get(&orders)),
+            (at(0), Some(&at(0)))
+        );
         assert_eq!(writes(root.path()), "set coflight.snapshot\n");
 
-        assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(1)).unwrap(),
-            Outcome::Unchanged { .. }
-        ));
+        // However long after, a publish of the same work writes nothing.
+        for later in [1, 60 * 24 * 30] {
+            let outcome =
+                publish(&checkout, &multica, &work(), None, RanIn::Run, at(later)).unwrap();
+            assert!(matches!(outcome, Outcome::Unchanged { .. }), "{outcome:?}");
+            assert_eq!(
+                said(&outcome),
+                "The snapshot of APP-12 is unchanged; nothing was written."
+            );
+        }
         assert_eq!(writes(root.path()), "set coflight.snapshot\n");
 
         fs::create_dir_all(work_tree.join("src/billing")).unwrap();
         fs::write(work_tree.join("src/billing/charge.rs"), "fn charge() {}").unwrap();
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(2)).unwrap();
+        let outcome = publish(&checkout, &multica, &work(), None, RanIn::Run, at(2)).unwrap();
+        assert_eq!(
+            said(&outcome),
+            "Published the snapshot of APP-12: scopes `area:billing`, `area:orders`."
+        );
         let second = published(root.path());
         let billing = Scope::of_line("area:billing").unwrap().unwrap();
         assert_eq!(
-            (second.scopes.get(&orders), second.scopes.get(&billing)),
-            (Some(&at(0)), Some(&at(2)))
+            (
+                second.published_at,
+                second.scopes.get(&orders),
+                second.scopes.get(&billing)
+            ),
+            (at(2), Some(&at(0)), Some(&at(2)))
         );
 
-        assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(12)).unwrap(),
-            Outcome::Unchanged { .. }
-        ));
-        assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(13)).unwrap(),
-            Outcome::Published { .. }
-        ));
-        assert_eq!(published(root.path()).valid_until, at(33));
-
         fs::remove_dir_all(work_tree.join("src/orders")).unwrap();
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(14)).unwrap();
+        publish(&checkout, &multica, &work(), None, RanIn::Run, at(14)).unwrap();
         assert_eq!(published(root.path()).scopes.get(&orders), None);
         fs::create_dir_all(work_tree.join("src/orders")).unwrap();
         fs::write(work_tree.join("src/orders/create.rs"), "fn create() {}").unwrap();
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(15)).unwrap();
+        publish(&checkout, &multica, &work(), None, RanIn::Run, at(15)).unwrap();
         assert_eq!(published(root.path()).scopes.get(&orders), Some(&at(15)));
+        assert_eq!(writes(root.path()), "set coflight.snapshot\n".repeat(4));
+
+        // A Multica run's sandbox denies writes to the git configuration, so a publish makes none.
+        let config = Command::new("git")
+            .args(["config", "--local", "--list"])
+            .current_dir(&work_tree)
+            .output()
+            .unwrap();
+        let config = String::from_utf8(config.stdout).unwrap();
+        assert!(!config.contains("coflight"), "{config}");
     }
 
     #[test]
-    fn a_snapshot_records_the_agent_sessions_it_was_published_from_and_one_from_others_is_written_again()
-     {
+    fn a_snapshot_keeps_the_sessions_that_last_published_it_across_publishes_outside_any_session() {
         let root = tempfile::tempdir().unwrap();
         let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
         fs::create_dir_all(work_tree.join("src/orders")).unwrap();
         fs::write(work_tree.join("src/orders/create.rs"), "fn create() {}").unwrap();
         let publishing = |ran_in, minute| {
-            publish(&checkout, &multica, &work(false), None, ran_in, at(minute)).unwrap()
+            publish(&checkout, &multica, &work(), None, ran_in, at(minute)).unwrap()
         };
+        let sessions = || published(root.path()).sessions;
 
         publishing(in_claude_code(), 0);
-        assert_eq!(
-            published(root.path()).published_in,
-            Some(in_sessions(claude_code_session(), 20))
-        );
-        assert!(matches!(
-            publishing(in_claude_code(), 1),
-            Outcome::Unchanged { .. }
-        ));
-        assert!(matches!(
-            publishing(in_codex(), 2),
-            Outcome::Published { .. }
-        ));
-        assert_eq!(
-            published(root.path()).published_in,
-            Some(in_sessions(codex_session(), 22))
-        );
-        assert!(matches!(
-            publishing(RanIn::Run, 3),
-            Outcome::Published { .. }
-        ));
-        let json = fs::read_to_string(root.path().join("meta-coflight.snapshot")).unwrap();
-        assert!(!json.contains("published_in"), "{json}");
-        assert_eq!(writes(root.path()), "set coflight.snapshot\n".repeat(3));
-    }
+        assert_eq!(sessions(), claude_code_session());
 
-    /// `sessions`, as a publish in them at ten that holds until `minutes` past it records them.
-    fn in_sessions(sessions: Sessions, minutes: i64) -> PublishedIn {
-        PublishedIn {
-            sessions,
-            valid_until: at(minutes),
-        }
-    }
-
-    #[test]
-    fn a_publish_outside_any_session_keeps_the_sessions_while_their_publish_holds_and_drops_them_once_after()
-     {
-        let root = tempfile::tempdir().unwrap();
-        let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
-        fs::create_dir_all(work_tree.join("src/orders")).unwrap();
-        fs::write(work_tree.join("src/orders/create.rs"), "fn create() {}").unwrap();
-        let publishing = |ran_in, minute| {
-            publish(&checkout, &multica, &work(false), None, ran_in, at(minute)).unwrap()
-        };
-        let kept = Some(in_sessions(claude_code_session(), 20));
-
-        publishing(in_claude_code(), 0);
+        // A scheduler's publish, or a commit's made outside a session, of the same work.
         assert!(matches!(
-            publishing(outside(), 5),
+            publishing(outside(), 1),
             Outcome::Unchanged { .. }
         ));
         assert_eq!(writes(root.path()), "set coflight.snapshot\n");
-        assert_eq!(published(root.path()).published_in, kept);
+        assert_eq!(sessions(), claude_code_session());
 
+        fs::create_dir_all(work_tree.join("src/billing")).unwrap();
+        fs::write(work_tree.join("src/billing/charge.rs"), "fn charge() {}").unwrap();
         assert!(matches!(
-            publishing(outside(), 11),
+            publishing(outside(), 2),
             Outcome::Published { .. }
-        ));
-        let renewed = published(root.path());
-        assert_eq!(
-            (renewed.valid_until, renewed.published_in),
-            (at(31), kept.clone())
-        );
-        assert!(matches!(
-            publishing(outside(), 19),
-            Outcome::Unchanged { .. }
         ));
         assert_eq!(writes(root.path()), "set coflight.snapshot\n".repeat(2));
+        assert_eq!(sessions(), claude_code_session());
 
         assert!(matches!(
-            publishing(outside(), 20),
+            publishing(in_codex(), 3),
             Outcome::Published { .. }
         ));
-        assert_eq!(published(root.path()).published_in, None);
-        assert!(matches!(
-            publishing(outside(), 21),
-            Outcome::Unchanged { .. }
-        ));
-        assert_eq!(writes(root.path()), "set coflight.snapshot\n".repeat(3));
-    }
+        assert_eq!(sessions(), codex_session());
 
-    #[test]
-    fn a_publish_in_the_sessions_renews_their_hold_once_it_is_half_spent() {
-        let root = tempfile::tempdir().unwrap();
-        let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
-        fs::create_dir_all(work_tree.join("src/orders")).unwrap();
-        fs::write(work_tree.join("src/orders/create.rs"), "fn create() {}").unwrap();
-        let publishing = |ran_in, minute| {
-            publish(&checkout, &multica, &work(false), None, ran_in, at(minute)).unwrap()
-        };
-
-        publishing(in_claude_code(), 0);
-        publishing(outside(), 11);
-        assert_eq!(published(root.path()).valid_until, at(31));
         assert!(matches!(
-            publishing(in_claude_code(), 12),
+            publishing(RanIn::Run, 4),
             Outcome::Published { .. }
         ));
-        assert_eq!(
-            published(root.path()).published_in,
-            Some(in_sessions(claude_code_session(), 32))
-        );
-        assert!(matches!(
-            publishing(outside(), 21),
-            Outcome::Unchanged { .. }
-        ));
-        assert_eq!(writes(root.path()), "set coflight.snapshot\n".repeat(3));
-    }
-
-    #[test]
-    fn another_clone_publishing_outside_any_session_keeps_none_of_the_sessions_of_the_first() {
-        let root = tempfile::tempdir().unwrap();
-        let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
-        fs::create_dir_all(work_tree.join("src/orders")).unwrap();
-        fs::write(work_tree.join("src/orders/create.rs"), "fn create() {}").unwrap();
-
-        publish(
-            &checkout,
-            &multica,
-            &work(false),
-            None,
-            in_claude_code(),
-            at(0),
-        )
-        .unwrap();
-        git(&work_tree, &["config", CheckoutId::CONFIG, "another-clone"]);
-        publish(&checkout, &multica, &work(true), None, outside(), at(1)).unwrap();
-
-        let taken = published(root.path());
-        assert_eq!(
-            (taken.checkout.as_str(), taken.published_in),
-            ("another-clone", None)
-        );
+        let json = fs::read_to_string(root.path().join("meta-coflight.snapshot")).unwrap();
+        assert!(!json.contains("sessions"), "{json}");
+        assert_eq!(writes(root.path()), "set coflight.snapshot\n".repeat(4));
     }
 
     #[test]
@@ -1514,8 +1297,7 @@ esac
         let (work_tree, undeclared, multica) = checkout(root.path(), "version = 0\n");
         fs::write(work_tree.join("form.txt"), "form").unwrap();
 
-        let outcome =
-            publish(&undeclared, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        let outcome = publish(&undeclared, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         assert!(
             said(&outcome).contains(
                 "no scopes, since the contract at its base commit declares no scopes command"
@@ -1533,7 +1315,7 @@ esac
         let (work_tree, declared, multica) =
             checkout(root.path(), "version = 0\n[scopes]\nrun = \"true\"\n");
         fs::write(work_tree.join("form.txt"), "form").unwrap();
-        publish(&declared, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        publish(&declared, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         let snapshot = published(root.path());
         assert_eq!(
             (snapshot.scopes.len(), snapshot.scopes_from),
@@ -1559,7 +1341,7 @@ esac
         fs::create_dir_all(work_tree.join("draft-note\nsrc/payments")).unwrap();
         fs::write(work_tree.join(broken), "notes").unwrap();
 
-        let outcome = publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        let outcome = publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         assert!(
             said(&outcome).contains(
                 "1 changed paths have a line break in their names, so the scopes command, which reads one path to a line, was not given them."
@@ -1572,84 +1354,6 @@ esac
     }
 
     #[test]
-    fn one_checkout_publishes_an_issue_until_another_takes_it_over() {
-        let root = tempfile::tempdir().unwrap();
-        let (work_tree, checkout, multica) = checkout(root.path(), "version = 0\n");
-        let be = |id: &str| git(&work_tree, &["config", "--local", CheckoutId::CONFIG, id]);
-        be("laptop");
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
-
-        be("desktop");
-        let Err(held @ PublishError::HeldElsewhere { .. }) =
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(1))
-        else {
-            panic!("a checkout published over another's snapshot that still holds");
-        };
-        assert!(
-            held.to_string().starts_with(
-                "APP-12 is published from another checkout, whose snapshot holds for 19m more;"
-            ),
-            "{held}"
-        );
-        publish(&checkout, &multica, &work(true), None, RanIn::Run, at(1)).unwrap();
-        let taken = published(root.path());
-        assert_eq!(taken.checkout.as_str(), "desktop");
-        assert_eq!(
-            taken
-                .handed_over
-                .iter()
-                .map(CheckoutId::as_str)
-                .collect::<Vec<_>>(),
-            ["laptop"]
-        );
-
-        be("laptop");
-        for later in [2, 60] {
-            assert!(matches!(
-                publish(
-                    &checkout,
-                    &multica,
-                    &work(false),
-                    None,
-                    RanIn::Run,
-                    at(later)
-                )
-                .unwrap(),
-                Outcome::Nothing(Nothing::HandedOver { .. })
-            ));
-        }
-        publish(&checkout, &multica, &work(true), None, RanIn::Run, at(61)).unwrap();
-        let back = published(root.path());
-        assert_eq!(
-            (
-                back.checkout.as_str(),
-                back.handed_over
-                    .iter()
-                    .map(CheckoutId::as_str)
-                    .collect::<Vec<_>>()
-            ),
-            ("laptop", vec!["desktop"])
-        );
-
-        assert!(matches!(
-            publish(
-                &checkout,
-                &multica,
-                &clearing(None),
-                None,
-                RanIn::Run,
-                at(62)
-            )
-            .unwrap(),
-            Outcome::Cleared { .. }
-        ));
-        assert!(!root.path().join("meta-coflight.snapshot").exists());
-        be("desktop");
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(63)).unwrap();
-        assert_eq!(published(root.path()).checkout.as_str(), "desktop");
-    }
-
-    #[test]
     fn a_checkout_with_nothing_to_publish_says_why_and_a_failing_scopes_command_writes_nothing() {
         let root = tempfile::tempdir().unwrap();
         let (work_tree, checkout, multica) = checkout(
@@ -1657,7 +1361,7 @@ esac
             "version = 0\n[scopes]\nrun = \"echo broken >&2; exit 3\"\n",
         );
         let Err(PublishError::Scopes(ScopesUnread::Failed { output, .. })) =
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0))
+            publish(&checkout, &multica, &work(), None, RanIn::Run, at(0))
         else {
             panic!("a failing scopes command published");
         };
@@ -1666,7 +1370,7 @@ esac
 
         fs::write(root.path().join("status"), "done").unwrap();
         assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap(),
+            publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap(),
             Outcome::Nothing(Nothing::Finished { .. })
         ));
         git(
@@ -1674,12 +1378,12 @@ esac
             &["switch", "--quiet", "--create", "worktree-other"],
         );
         assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap(),
+            publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap(),
             Outcome::Nothing(Nothing::NoIssue { .. })
         ));
         git(&work_tree, &["switch", "--quiet", "--detach"]);
         assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap(),
+            publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap(),
             Outcome::Nothing(Nothing::Detached)
         ));
         assert_eq!(writes(root.path()), "");
@@ -1707,9 +1411,7 @@ esac
         )
         .unwrap();
         let binding = Publishing::Work {
-            valid_for: SignedDuration::from_mins(20),
             issue: Some("APP-12".to_owned()),
-            take_over: false,
         };
         let Err(refused @ PublishError::Scopes(ScopesUnread::Outside { .. })) =
             publish(&checkout, &multica, &binding, None, RanIn::Run, at(0))
@@ -1746,7 +1448,7 @@ esac
         let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
         let snapshot = root.path().join("meta-coflight.snapshot");
 
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         fs::write(root.path().join("status"), "done").unwrap();
         assert!(matches!(
             publish(
@@ -1763,7 +1465,7 @@ esac
         assert!(!snapshot.exists());
 
         fs::write(root.path().join("status"), "todo").unwrap();
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(2)).unwrap();
+        publish(&checkout, &multica, &work(), None, RanIn::Run, at(2)).unwrap();
         fs::write(root.path().join("status"), "done").unwrap();
         git(&work_tree, &["switch", "--quiet", "--detach", "main"]);
         let Outcome::Cleared { key, .. } = publish(
@@ -1893,7 +1595,7 @@ esac
         let (_work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
         fs::write(root.path().join("meta-coflight.planned_scopes"), "[1]").unwrap();
         assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)),
+            publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)),
             Err(PublishError::PlannedUnreadable { .. })
         ));
         assert_eq!(writes(root.path()), "");
@@ -1906,7 +1608,7 @@ esac
             root.path(),
             "version = 0\n[scopes]\nrun = \"echo base:$COFLIGHT_BASE_COMMIT\"\n",
         );
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         let snapshot = published(root.path());
         let scopes: Vec<&str> = snapshot.scopes.keys().map(Scope::as_str).collect();
         assert_eq!(scopes, [format!("base:{}", snapshot.base)]);
@@ -1937,7 +1639,7 @@ esac
             issue: None,
             scopes: vec!["api:orders".to_owned()],
         };
-        for publishing in [work(false), planning, clearing(None)] {
+        for publishing in [work(), planning, clearing(None)] {
             assert_eq!(
                 several(&publishing),
                 [IssueKey::from("APP-12"), IssueKey::from("APP-15")]
@@ -1968,9 +1670,7 @@ esac
             "metadata": {"coflight.branch": "coflight/APP-12", "coflight.repository": repository}});
         fs::write(root.path().join("others"), format!(", {other}")).unwrap();
         let naming = Publishing::Work {
-            valid_for: SignedDuration::from_mins(20),
             issue: Some("APP-12".to_owned()),
-            take_over: false,
         };
         assert!(matches!(
             publish(&checkout, &multica, &naming, None, RanIn::Run, at(0)),
@@ -1990,9 +1690,7 @@ esac
             &["switch", "--quiet", "--create", "plan/sign-in"],
         );
         let binding = Publishing::Work {
-            valid_for: SignedDuration::from_mins(20),
             issue: Some("APP-12".to_owned()),
-            take_over: false,
         };
         publish(&checkout, &multica, &binding, None, RanIn::Run, at(0)).unwrap();
         assert_eq!(
@@ -2008,7 +1706,7 @@ esac
             Some("plan/sign-in")
         );
         assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(1)).unwrap(),
+            publish(&checkout, &multica, &work(), None, RanIn::Run, at(1)).unwrap(),
             Outcome::Unchanged { .. }
         ));
 
@@ -2025,31 +1723,21 @@ esac
         let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
         let expected = Some("coflight/APP-12");
         assert!(matches!(
-            publish(
-                &checkout,
-                &multica,
-                &work(false),
-                expected,
-                RanIn::Run,
-                at(0)
-            )
-            .unwrap(),
+            publish(&checkout, &multica, &work(), expected, RanIn::Run, at(0)).unwrap(),
             Outcome::Published { .. }
         ));
         let written = writes(root.path());
 
         git(&work_tree, &["switch", "--quiet", "--create", "plan/other"]);
         let naming = Publishing::Work {
-            valid_for: SignedDuration::from_mins(20),
             issue: Some("APP-12".to_owned()),
-            take_over: false,
         };
         let planning = Publishing::Planned {
             issue: Some("APP-12".to_owned()),
             scopes: vec!["area:orders".to_owned()],
         };
         for publishing in [
-            work(false),
+            work(),
             naming,
             planning,
             clearing(None),
@@ -2072,14 +1760,7 @@ esac
         }
         let outcomes = WorktreeOutcomes::one(
             work_tree.clone(),
-            publish(
-                &checkout,
-                &multica,
-                &work(false),
-                expected,
-                RanIn::Run,
-                at(1),
-            ),
+            publish(&checkout, &multica, &work(), expected, RanIn::Run, at(1)),
         );
         assert_eq!(
             reported(&outcomes, "work"),
@@ -2165,10 +1846,7 @@ esac
         fs::remove_file(add("broken", &["-b", "plan/broken"]).join(".git")).unwrap();
         fs::write(work_tree.join("form.txt"), "my form").unwrap();
         let calls = || fs::read_to_string(root.path().join("calls")).unwrap();
-        let all = |minute| {
-            let valid_for = SignedDuration::from_mins(20);
-            publish_all(&checkout, &multica, valid_for, RanIn::Run, at(minute)).unwrap()
-        };
+        let all = |minute| publish_all(&checkout, &multica, RanIn::Run, at(minute)).unwrap();
 
         let first = all(0);
         assert_eq!(first.failed(), 1, "{first:?}");
@@ -2176,7 +1854,6 @@ esac
         assert_eq!(
             reported(&first, "work"),
             serde_json::json!({"outcome": "published", "issue": "APP-12",
-                "valid_until": "2026-12-04T10:20:00Z",
                 "scopes": {"from": "no_command"}, "paths_with_line_breaks": 0,
                 "notices": no_notices})
         );
@@ -2228,8 +1905,7 @@ esac
         assert_eq!(
             reported(&second, "work"),
             serde_json::json!({"outcome": "unchanged", "issue": "APP-12",
-                "valid_until": "2026-12-04T10:20:00Z", "paths_with_line_breaks": 0,
-                "notices": no_notices})
+                "paths_with_line_breaks": 0, "notices": no_notices})
         );
         let asked = calls();
         let again: Vec<&str> = asked.lines().skip(4).collect();
@@ -2256,8 +1932,7 @@ esac
             || serde_json::json!({}),
             |scopes| {
                 let snapshot = serde_json::json!({
-                    "checkout": "c9", "published_at": "2026-12-04T09:00:00Z",
-                    "valid_until": "2999-01-01T00:00:00Z", "base": "b".repeat(40),
+                    "published_at": "2026-12-04T09:00:00Z", "base": "b".repeat(40),
                     "scopes": {scopes: "2026-12-04T09:00:00Z"},
                 });
                 serde_json::json!({"coflight.snapshot": snapshot.to_string()})
@@ -2277,7 +1952,7 @@ esac
         other_issue(root.path(), Some("area:orders"));
         fs::write(root.path().join("refuse-post"), "").unwrap();
 
-        let failed = publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        let failed = publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         assert!(matches!(failed, Outcome::Published { .. }));
         assert_eq!(failed.failed_notices(), 1);
         assert_eq!(writes(root.path()), "set coflight.snapshot\n");
@@ -2291,7 +1966,7 @@ esac
         );
 
         fs::remove_file(root.path().join("refuse-post")).unwrap();
-        let told = publish(&checkout, &multica, &work(false), None, RanIn::Run, at(1)).unwrap();
+        let told = publish(&checkout, &multica, &work(), None, RanIn::Run, at(1)).unwrap();
         assert!(
             said(&told).contains("\nTold APP-20 on its issue"),
             "{told:?}"
@@ -2308,6 +1983,29 @@ esac
     }
 
     #[test]
+    fn a_finished_issue_s_snapshot_however_old_is_compared_with_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
+        fs::create_dir_all(work_tree.join("src/orders")).unwrap();
+        fs::write(work_tree.join("src/orders/create.rs"), "fn create() {}").unwrap();
+        // APP-20 finished without clearing the snapshot it published long before.
+        let snapshot = serde_json::json!({"published_at": "2026-01-01T09:00:00Z",
+            "base": "b".repeat(40), "scopes": {"area:orders": "2026-01-01T09:00:00Z"}});
+        let finished = serde_json::json!({"id": "issue-20", "identifier": "APP-20", "number": 20,
+            "title": "Orders", "description": null, "status": "done", "project_id": null,
+            "metadata": {"coflight.snapshot": snapshot.to_string()}});
+        fs::write(root.path().join("done-others"), format!(", {finished}")).unwrap();
+
+        let outcome = publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
+        assert_eq!(
+            said(&outcome),
+            "Published the snapshot of APP-12: scopes `area:orders`."
+        );
+        assert!(published(root.path()).told.is_empty());
+        assert!(!root.path().join("posted-1").exists());
+    }
+
+    #[test]
     fn a_sub_issue_sharing_its_parent_s_scopes_is_not_told_of_them() {
         let root = tempfile::tempdir().unwrap();
         let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
@@ -2315,7 +2013,7 @@ esac
         fs::write(work_tree.join("src/orders/create.rs"), "fn create() {}").unwrap();
         other_issue_under(root.path(), Some("area:orders"), Some("issue-9"));
 
-        let outcome = publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        let outcome = publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         assert!(!said(&outcome).contains("APP-20"), "{outcome:?}");
         assert!(published(root.path()).told.is_empty());
     }
@@ -2330,7 +2028,7 @@ esac
         let told = || published(root.path()).told;
 
         other(Some("area:orders"));
-        let outcome = publish(&checkout, &multica, &work(false), None, RanIn::Run, at(0)).unwrap();
+        let outcome = publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         assert!(
             said(&outcome)
                 .contains("\nTold APP-20 on its issue of the scopes it shares with this one."),
@@ -2351,12 +2049,14 @@ esac
         );
         let failed = WorktreeOutcomes::one(
             work_tree.clone(),
-            Err(PublishError::TooLong(SignedDuration::from_hours(1))),
+            Err(PublishError::Scopes(ScopesUnread::Invalid(
+                "what is not UTF-8".to_owned(),
+            ))),
         );
         assert_eq!(
             serde_json::to_value(failed.report()).unwrap()["worktrees"][0],
             serde_json::json!({"root": work_tree.display().to_string(), "outcome": "failed",
-                "error": "a snapshot valid for 1h would hold past the last time Coflight can write"})
+                "error": "the scopes command printed what is not UTF-8"})
         );
         assert!(
             fs::read_to_string(root.path().join("calls"))
@@ -2374,20 +2074,20 @@ esac
         )
         .unwrap();
         assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(1)).unwrap(),
+            publish(&checkout, &multica, &work(), None, RanIn::Run, at(1)).unwrap(),
             Outcome::Unchanged { .. }
         ));
 
         other(None);
         assert!(matches!(
-            publish(&checkout, &multica, &work(false), None, RanIn::Run, at(2)).unwrap(),
+            publish(&checkout, &multica, &work(), None, RanIn::Run, at(2)).unwrap(),
             Outcome::Published { .. }
         ));
         assert!(root.path().join("resolved-c-1").exists());
         assert!(told().is_empty(), "the snapshot kept a withdrawn notice");
 
         other(Some("area:orders"));
-        publish(&checkout, &multica, &work(false), None, RanIn::Run, at(3)).unwrap();
+        publish(&checkout, &multica, &work(), None, RanIn::Run, at(3)).unwrap();
         assert_eq!(told()["issue-20"].comment, "c-1");
         fs::remove_file(root.path().join("resolved-c-1")).unwrap();
         fs::write(root.path().join("refuse-resolve"), "").unwrap();

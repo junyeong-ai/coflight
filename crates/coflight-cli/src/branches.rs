@@ -454,7 +454,6 @@ fn apply(
         issue,
         branch,
         before.as_ref().and_then(|before| before.comment.as_deref()),
-        now,
     )?;
     // A call with nothing to say leaves no comment, and the one left for this state before stays the
     // last one left.

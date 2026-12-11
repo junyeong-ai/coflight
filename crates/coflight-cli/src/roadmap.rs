@@ -692,7 +692,7 @@ impl Board<'_> {
             }
             Step::Close { issue, to, why } => {
                 if records_branch(&issue) {
-                    publish::clear(reads, &issue, self.now)?;
+                    publish::clear(reads, &issue)?;
                 }
                 if why.records_left() {
                     self.multica

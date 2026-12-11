@@ -267,23 +267,11 @@ fn by_project(body: &mut String, work: &WorkInFlight, time: &impl Fn(Timestamp) 
     };
     for group in &work.groups {
         let _ = writeln!(body, "\n### {}\n", group_cell(&group.grouping));
-        let (stale, under_way): (Vec<&Tracked>, Vec<&Tracked>) =
-            group.under_way().partition(|tracked| {
-                matches!(Published::of(&tracked.issue, work.at), Published::Stale(_))
-            });
-        if under_way.is_empty() && stale.is_empty() {
+        let under_way: Vec<&Tracked> = group.under_way().collect();
+        if under_way.is_empty() {
             body.push_str("진행 중인 이슈가 없습니다.\n");
-        }
-        if !under_way.is_empty() {
+        } else {
             issues_table(body, &under_way, work, time);
-        }
-        if !stale.is_empty() {
-            let _ = writeln!(
-                body,
-                "\n아래 {}건은 게시가 만료되었습니다. checkout이 마지막 게시에서 약속한 때까지 다시 게시하지 않았습니다.\n",
-                stale.len()
-            );
-            issues_table(body, &stale, work, time);
         }
         let not_started = group.not_started();
         if not_started > 0 {
@@ -311,11 +299,7 @@ fn issues_table(
 ) {
     let columns: Vec<Column> = Column::ALL
         .into_iter()
-        .filter(|column| {
-            issues
-                .iter()
-                .any(|tracked| column.filled_by(tracked, work.at))
-        })
+        .filter(|column| issues.iter().any(|tracked| column.filled_by(tracked)))
         .collect();
     let headings: Vec<&str> = columns.iter().map(|column| column.heading()).collect();
     rows(body, &headings, issues, |tracked| {
@@ -365,14 +349,14 @@ impl Column {
         }
     }
 
-    /// Whether `tracked` has something for the column to show at `at`.
-    fn filled_by(self, tracked: &Tracked, at: Timestamp) -> bool {
+    /// Whether `tracked` has something for the column to show.
+    fn filled_by(self, tracked: &Tracked) -> bool {
         match self {
             Self::Issue | Self::Status | Self::Assignee | Self::Recorded | Self::Comment => true,
             Self::Parent => tracked.issue.parent.is_some(),
             Self::Run => !matches!(tracked.runs, Runs::NotRead),
             Self::Published => {
-                !matches!(Published::of(&tracked.issue, at), Published::None)
+                !matches!(Published::of(&tracked.issue), Published::None)
                     || !matches!(Planned::of(&tracked.issue), Planned::None)
             }
         }
@@ -392,7 +376,7 @@ impl Column {
             Self::Recorded => recorded_cell(tracked, time),
             Self::Comment => comment_cell(tracked),
             Self::Run => runs_cell(tracked, time),
-            Self::Published => published_cell(tracked, work.at, time),
+            Self::Published => published_cell(tracked),
         }
     }
 }
@@ -485,16 +469,15 @@ fn assignee_cell(tracked: &Tracked) -> String {
         .map_or_else(|| "없음".to_owned(), cell)
 }
 
-/// What the issue published at `at`: its checkout's scopes while the snapshot holds, or when it
-/// expired, and the scopes it plans. Until when a holding snapshot holds is left out, since a doc
-/// rewritten at each renewal would pile up revisions.
-fn published_cell(tracked: &Tracked, at: Timestamp, time: &impl Fn(Timestamp) -> String) -> String {
+/// What the issue published: the scopes its branch changes, as its snapshot says, and the scopes
+/// it plans.
+fn published_cell(tracked: &Tracked) -> String {
     let planned = match Planned::of(&tracked.issue) {
         Planned::None => String::new(),
         Planned::Unreadable(_) => "예정: 읽을 수 없음".to_owned(),
         Planned::Declared(planned) => format!("예정: {}", first_scopes(planned.scopes.keys())),
     };
-    let snapshot = snapshot_text(tracked, at, time);
+    let snapshot = snapshot_text(tracked);
     match (snapshot.is_empty(), planned.is_empty()) {
         (false, false) => format!("{snapshot}<br>{planned}"),
         (true, _) => planned,
@@ -516,14 +499,12 @@ fn first_scopes<'a>(scopes: impl ExactSizeIterator<Item = &'a snapshot::Scope>) 
     }
 }
 
-/// What the issue's checkout published at `at`: its scopes while the snapshot holds, with the
-/// agent sessions that published them while their publish holds, or when it expired.
-fn snapshot_text(tracked: &Tracked, at: Timestamp, time: &impl Fn(Timestamp) -> String) -> String {
-    let snapshot = match Published::of(&tracked.issue, at) {
+/// What the issue's snapshot says: its scopes, with the agent sessions that last published it.
+fn snapshot_text(tracked: &Tracked) -> String {
+    let snapshot = match Published::of(&tracked.issue) {
         Published::None => return String::new(),
         Published::Unreadable(_) => return "읽을 수 없음".to_owned(),
-        Published::Stale(snapshot) => return format!("만료: {}", time(snapshot.valid_until)),
-        Published::Current(snapshot) => snapshot,
+        Published::Snapshot(snapshot) => snapshot,
     };
     let mut text = if snapshot.scopes_from == ScopesFrom::NoCommand {
         "게시 중: 범위 명령 없음".to_owned()
@@ -532,8 +513,8 @@ fn snapshot_text(tracked: &Tracked, at: Timestamp, time: &impl Fn(Timestamp) -> 
     } else {
         format!("게시 중: {}", first_scopes(snapshot.scopes.keys()))
     };
-    if let Some(sessions) = snapshot.sessions_at(at) {
-        let _ = write!(text, "<br>세션: {sessions}");
+    if !snapshot.sessions.is_empty() {
+        let _ = write!(text, "<br>세션: {}", snapshot.sessions);
     }
     text
 }
@@ -694,7 +675,7 @@ mod tests {
 
         keep_doc(root, 3);
         let doc = Target::Existing(DocId::from("doc-1"));
-        // A snapshot's renewal moves only `last_activity_at`.
+        // A metadata write the doc does not show moves only `last_activity_at`.
         started["last_activity_at"] = "2026-12-03T10:45:00Z".into();
         write_json(
             root,
@@ -769,44 +750,41 @@ mod tests {
     }
 
     #[test]
-    fn a_doc_names_the_first_scopes_and_the_sessions_a_holding_snapshot_published_and_puts_an_expired_one_apart()
+    fn a_doc_names_the_first_scopes_of_a_snapshot_the_sessions_that_wrote_it_and_the_scopes_planned()
      {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let multica = fake_multica(root);
-        let snapshot = |valid_until: &str, scopes: &[&str], sessions_until: &str| {
+        let snapshot = |scopes: &[&str], sessions: Option<serde_json::Value>| {
             let scopes: serde_json::Map<String, serde_json::Value> = scopes
                 .iter()
                 .map(|scope| ((*scope).to_owned(), json!("2026-12-03T09:00:00Z")))
                 .collect();
-            json!({"coflight.snapshot": json!({
-                "checkout": "c1", "published_at": "2026-12-03T10:00:00Z", "valid_until": valid_until,
-                "base": "a".repeat(40), "scopes": scopes,
-                "published_in": {
-                    "sessions": {"claude_code": {"id": CLAUDE_ID}, "codex": "unnamed"},
-                    "valid_until": sessions_until,
-                },
-            }).to_string()})
+            let mut snapshot = json!({
+                "published_at": "2026-01-01T10:00:00Z", "base": "a".repeat(40), "scopes": scopes,
+            });
+            if let Some(sessions) = sessions {
+                snapshot["sessions"] = sessions;
+            }
+            json!({"coflight.snapshot": snapshot.to_string()})
         };
-        let mut holding = issue(1, Some("p-app"), "in_progress", 5);
-        holding["metadata"] = snapshot(
-            "2999-01-01T00:00:00Z",
+        let mut in_sessions = issue(1, Some("p-app"), "in_progress", 5);
+        in_sessions["metadata"] = snapshot(
             &["api:a", "api:b", "api:c", "api:d"],
-            "2999-01-01T00:00:00Z",
+            Some(json!({"claude_code": {"id": CLAUDE_ID}, "codex": "unnamed"})),
         );
-        let mut expired = issue(2, Some("p-app"), "in_progress", 4);
-        expired["metadata"] = snapshot("2026-01-01T00:00:00Z", &["api:a"], "2026-01-01T00:00:00Z");
-        let mut left_by_its_sessions = issue(5, Some("p-app"), "in_progress", 1);
-        left_by_its_sessions["metadata"] =
-            snapshot("2999-01-01T00:00:00Z", &["api:e"], "2026-01-01T00:00:00Z");
         let planned = json!({"scopes": {"unit:y": "2026-12-03T08:00:00Z"}}).to_string();
-        expired["metadata"]["coflight.planned_scopes"] = json!(planned);
+        let mut both = issue(2, Some("p-app"), "in_progress", 4);
+        both["metadata"] = snapshot(&["api:a"], None);
+        both["metadata"]["coflight.planned_scopes"] = json!(planned);
         let mut planning = issue(4, Some("p-app"), "in_progress", 2);
         planning["metadata"] = json!({"coflight.planned_scopes": planned});
+        let mut outside = issue(5, Some("p-app"), "in_progress", 1);
+        outside["metadata"] = snapshot(&["api:e"], None);
         write_json(
             root,
             "issues.json",
-            &json!({"issues": [holding, expired, issue(3, Some("p-app"), "in_progress", 3), planning, left_by_its_sessions], "has_more": false}),
+            &json!({"issues": [in_sessions, both, issue(3, Some("p-app"), "in_progress", 3), planning, outside], "has_more": false}),
         );
 
         let work = super::super::gather(&multica, app(&multica)).unwrap();
@@ -815,13 +793,13 @@ mod tests {
 
         assert!(
             shown.contains(
-                "| 게시 중: `api:a`, `api:b`, `api:c` 외 1<br>세션: Claude Code `1a5b3c47`, Codex |\n| [APP-3]"
+                "| 게시 중: `api:a`, `api:b`, `api:c` 외 1<br>세션: Claude Code `1a5b3c47`, Codex |\n| [APP-2]"
             )
-                && shown.contains("아래 1건은 게시가 만료되었습니다.")
-                && shown.ends_with("| [APP-2](mention://issue/issue-2) Work 2 | `in_progress` | 없음 | 없음 | 없음 | 만료: 2026-01-01 00:00<br>예정: `unit:y` |\n")
+                && shown.contains("| [APP-2](mention://issue/issue-2) Work 2 | `in_progress` | 없음 | 없음 | 없음 | 게시 중: `api:a`<br>예정: `unit:y` |\n")
                 && shown.contains("| [APP-3](mention://issue/issue-3) Work 3 | `in_progress` | 없음 | 없음 | 없음 |  |\n")
                 && shown.contains("| 예정: `unit:y` |\n")
-                && shown.contains("| 게시 중: `api:e` |\n"),
+                && shown.contains("| 게시 중: `api:e` |\n")
+                && !shown.contains("만료"),
             "{shown}"
         );
     }
@@ -866,8 +844,7 @@ mod tests {
         publishing["metadata"] = json!({
             "coflight.branch": "feature/a",
             "coflight.snapshot": json!({
-                "checkout": "c1", "published_at": since, "valid_until": "2999-01-01T00:00:00Z",
-                "base": "a".repeat(40), "scopes": {"api:a": since},
+                "published_at": since, "base": "a".repeat(40), "scopes": {"api:a": since},
             }).to_string(),
         });
         let mut first_plan = issue(6, Some("p-app"), "todo", 3);

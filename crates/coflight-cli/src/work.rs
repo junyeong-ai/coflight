@@ -14,7 +14,6 @@ use coflight_multica::{
     Issue, IssueId, IssueKey, IssueUpdate, Multica, MulticaError, Named, NewAssignee, NewIssue,
     OnMerge, Project, ProjectId, RunStart, StatusCatalog, StatusCategory, StatusKey, UserId,
 };
-use jiff::Timestamp;
 
 use crate::agent_cli::RanIn;
 use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
@@ -256,14 +255,13 @@ pub(crate) enum WorkError {
     },
 }
 
-/// Does what `call` asks of the issue the checkout `git` is on the branch of, at `now`, from where
-/// `ran_in` says.
+/// Does what `call` asks of the issue the checkout `git` is on the branch of, from where `ran_in`
+/// says.
 pub(crate) fn run(
     git: &Git,
     multica: &Multica,
     call: &Call,
     ran_in: RanIn,
-    now: Timestamp,
 ) -> Result<Outcome, WorkError> {
     let _held = publish::hold(git)?;
     let Some(branch) = git.current_branch()? else {
@@ -285,7 +283,7 @@ pub(crate) fn run(
                 OnBranch::Unfinished(issue) => Some(issue),
                 OnBranch::Finished(_) | OnBranch::SeveralFinished(_) | OnBranch::Nothing => None,
             };
-            started(git, multica, &mut reads, start, &branch, recording, now)?
+            started(git, multica, &mut reads, start, &branch, recording)?
         }
         _ => match on_branch {
             OnBranch::Unfinished(issue) | OnBranch::Finished(issue) => Started::recording(issue),
@@ -298,12 +296,12 @@ pub(crate) fn run(
             OnBranch::Nothing => return Ok(Outcome::Skipped(Skip::NoIssue { branch })),
         },
     };
-    brought(multica, &mut reads, call, started, &branch, None, now)
+    brought(multica, &mut reads, call, started, &branch, None)
         .map(|worked| Outcome::Worked(Box::new(worked)))
 }
 
-/// Brings `issue`, which records `branch`, to what `call` asks at `now`, as the verb on a checkout of
-/// the branch would, without one. `said_before` is the key of the comment the issue was last brought
+/// Brings `issue`, which records `branch`, to what `call` asks, as the verb on a checkout of the
+/// branch would, without one. `said_before` is the key of the comment the issue was last brought
 /// with, if the caller kept it: while nothing moves, the same comment is not asked for again.
 pub(crate) fn on_issue(
     multica: &Multica,
@@ -312,7 +310,6 @@ pub(crate) fn on_issue(
     issue: Issue,
     branch: &str,
     said_before: Option<&str>,
-    now: Timestamp,
 ) -> Result<Worked, WorkError> {
     brought(
         multica,
@@ -321,7 +318,6 @@ pub(crate) fn on_issue(
         Started::recording(issue),
         branch,
         said_before,
-        now,
     )
 }
 
@@ -338,8 +334,8 @@ pub(crate) fn planned_change(
     }
 }
 
-/// Brings the issue `start` came to on `branch` to what `call` asks, at `now`, leaving the call's
-/// comment unless it is `said_before` and nothing moves.
+/// Brings the issue `start` came to on `branch` to what `call` asks, leaving the call's comment
+/// unless it is `said_before` and nothing moves.
 fn brought(
     multica: &Multica,
     reads: &mut Reads<'_>,
@@ -347,7 +343,6 @@ fn brought(
     started: Started,
     branch: &str,
     said_before: Option<&str>,
-    now: Timestamp,
 ) -> Result<Worked, WorkError> {
     let Started {
         issue,
@@ -357,7 +352,7 @@ fn brought(
         moved_item,
     } = started;
     if matches!(call.verb, Verb::Land { .. } | Verb::Drop) {
-        publish::clear(reads, &issue, now)?;
+        publish::clear(reads, &issue)?;
     }
     if let Verb::Wait { on } = &call.verb {
         for blocker in on {
@@ -506,7 +501,6 @@ fn started(
     start: &Start,
     branch: &str,
     recording: Option<Issue>,
-    now: Timestamp,
 ) -> Result<Started, WorkError> {
     let project = start
         .project
@@ -532,7 +526,7 @@ fn started(
         (None, Some(named)) => {
             let named = multica.issue(named)?;
             in_project(&named, project.as_ref())?;
-            linked(git, multica, reads, start, branch, named, now)?
+            linked(git, multica, reads, start, branch, named)?
         }
         (None, None) => {
             let earlier = match receipt.read()? {
@@ -736,7 +730,6 @@ fn linked(
     start: &Start,
     branch: &str,
     issue: Issue,
-    now: Timestamp,
 ) -> Result<(Issue, Linked), WorkError> {
     issue_branch::in_repository(&issue, reads.repository())?;
     let recorded = issue_branch::recorded(&issue)?.map(str::to_owned);
@@ -762,7 +755,7 @@ fn linked(
         reads.repository(),
     )?;
     Ok(if let Some(from) = recorded {
-        publish::clear(reads, &issue, now)?;
+        publish::clear(reads, &issue)?;
         issue_branch::rebind(multica, &issue, branch, reads.repository())?;
         (issue, Linked::Rebound { from })
     } else {
@@ -1256,7 +1249,7 @@ pub(crate) mod tests {
     use std::process::Command;
 
     use coflight_contract::{WorkOutcome, WorkedIssue};
-    use jiff::SignedDuration;
+    use jiff::Timestamp;
 
     use super::*;
     use crate::agent_cli::tests::{
@@ -1622,7 +1615,7 @@ esac
         }
 
         fn run_in(&self, call: &Call, ran_in: RanIn) -> Result<Outcome, WorkError> {
-            run(&self.git, &self.multica, call, ran_in, now())
+            run(&self.git, &self.multica, call, ran_in)
         }
 
         fn worked(&self, call: &Call) -> Worked {
@@ -2395,11 +2388,7 @@ esac
         publish::publish(
             &board.git,
             &board.multica,
-            &Publishing::Work {
-                valid_for: SignedDuration::from_mins(20),
-                issue: None,
-                take_over: false,
-            },
+            &Publishing::Work { issue: None },
             None,
             outside(),
             now(),

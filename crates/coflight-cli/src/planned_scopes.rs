@@ -1,6 +1,7 @@
 //! Planned scopes: the scopes an issue's work plans to touch, declared before it changes them and
-//! kept in the issue's metadata. A snapshot says what a checkout changed and expires with it;
-//! planned scopes say what the issue means to do and last until they are declared again. Anyone
+//! kept in the issue's metadata. A snapshot says what the issue's branch changed, as a checkout
+//! last published it; planned scopes say what the issue means to do and last until they are
+//! declared again. Anyone
 //! can write an issue's metadata, so they are shown and told of, and nothing approves or refuses
 //! by them.
 

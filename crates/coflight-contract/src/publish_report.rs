@@ -64,9 +64,6 @@ pub enum WorktreeOutcome {
     Published {
         /// The issue's key, such as `APP-12`.
         issue: String,
-        /// When the snapshot stops holding, in RFC 3339.
-        #[schemars(with = "String", extend("format" = "date-time", "pattern" = RFC_3339_PATTERN))]
-        valid_until: Timestamp,
         /// The scopes the snapshot names.
         scopes: PublishedScopes,
         /// How many of the paths the work changed since its base commit hold a line break in their
@@ -75,13 +72,10 @@ pub enum WorktreeOutcome {
         /// What the publish did about the scopes the issue shares with others.
         notices: NoticeReport,
     },
-    /// The snapshot already says the same and holds long enough, so nothing was written.
+    /// The snapshot already says the same, so nothing was written.
     Unchanged {
         /// The issue's key.
         issue: String,
-        /// When the snapshot stops holding, in RFC 3339.
-        #[schemars(with = "String", extend("format" = "date-time", "pattern" = RFC_3339_PATTERN))]
-        valid_until: Timestamp,
         /// As for `published`.
         paths_with_line_breaks: usize,
         /// As for `published`: the snapshots are compared on every publish, written or not.
@@ -103,7 +97,7 @@ pub enum WorktreeOutcome {
         /// Whether they changed. Declaring the same scopes again writes nothing.
         changed: bool,
     },
-    /// Nothing was published here, which a periodic publish meets on any branch.
+    /// Nothing was published here, as a git hook's publish finds on a branch no issue records.
     Skipped(Skip),
     /// The worktree could not be published.
     Failed {
@@ -148,11 +142,6 @@ pub enum Skip {
         /// Their keys.
         issues: Vec<String>,
     },
-    /// Another clone took the issue over from this one. `--take-over` takes it back.
-    HandedOver {
-        /// The issue's key.
-        issue: String,
-    },
     /// The worktree's directory is gone, though git still lists it.
     Gone,
 }
@@ -173,7 +162,7 @@ pub enum PublishedScopes {
 /// What a publish found and did about the scopes its issue shares with other unfinished issues.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
 pub struct NoticeReport {
-    /// The issues whose current snapshots name scopes this issue's does, with those scopes.
+    /// The issues whose snapshots name scopes this issue's does, with those scopes.
     pub sharing: Vec<Sharing>,
     /// What the publish did about its notice on each issue it touched.
     pub done: Vec<NoticeDone>,
@@ -181,7 +170,7 @@ pub struct NoticeReport {
     pub failed: Vec<NoticeFailed>,
 }
 
-/// Another unfinished issue whose current snapshot names scopes this issue's does.
+/// Another unfinished issue whose snapshot names scopes this issue's does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Sharing {
     /// Its key.

@@ -32,9 +32,10 @@ enum Command {
     WorkInFlight(coflight_cli::WorkInFlightArgs),
     /// Publish what this checkout holds of its issue's work, pushed or not, to the issue as a
     /// snapshot: the scopes the repository's contract names for the paths it changed and the agent
-    /// sessions it runs in. Run it as
-    /// often as you like, such as from a hook or a timer; it writes only what changed. `--all`
-    /// publishes every worktree of the clone.
+    /// sessions it ran in. The snapshot holds while the issue is unfinished. Run it from the
+    /// repository's git hooks `post-commit`, `post-merge` and `post-rewrite`, as
+    /// `coflight publish >/dev/null`, so that only errors show; it writes only what changed.
+    /// `--all` publishes every worktree of the clone.
     Publish(coflight_cli::PublishArgs),
     /// Ask another issue a question on that issue, for the issue this checkout's branch records.
     /// The question is recorded there, and the answers in its thread come back as that issue's new

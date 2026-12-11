@@ -38,7 +38,6 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use coflight_multica::{DocId, IssueKey, Multica, RunContext};
-use jiff::SignedDuration;
 use jiff::tz::TimeZone;
 
 use crate::agent_cli::RanIn;
@@ -112,20 +111,11 @@ fn gather_work_in_flight(args: &WorkInFlightArgs) -> Result<String, Box<dyn Erro
 /// What `coflight publish` is asked to publish.
 #[derive(Debug, clap::Args)]
 pub struct PublishArgs {
-    /// How long the snapshot holds, such as `20m`: how long a publish that stopped is still
-    /// believed. How soon a change is seen depends on how often you publish, not on this. Needed
-    /// unless `--clear`.
-    #[arg(long, value_name = "DURATION", value_parser = positive_duration, required_unless_present_any = ["clear", "planned"])]
-    valid_for: Option<SignedDuration>,
     /// The issue to record the current branch for, when neither records anything yet; the
     /// checkout stays where it is. With `--clear`, the issue whose snapshot to remove, from any
     /// checkout of its repository.
     #[arg(long, value_name = "KEY")]
     issue: Option<String>,
-    /// Publish even though another checkout's snapshot of the issue still holds. That checkout
-    /// publishes the issue no more until it takes it back the same way.
-    #[arg(long, conflicts_with = "clear")]
-    take_over: bool,
     /// Remove the issue's snapshot, whichever checkout published it, and withdraw the scope
     /// notices it put on other issues, even once the issue is finished.
     #[arg(long)]
@@ -133,12 +123,12 @@ pub struct PublishArgs {
     /// Declare the scopes the issue's work plans to touch before it changes them, in place of
     /// those declared before, and write no snapshot; with none, remove them. With `--issue`, from
     /// any checkout of the issue's repository.
-    #[arg(long, value_name = "SCOPE", num_args = 0.., conflicts_with_all = ["valid_for", "take_over", "clear", "all"])]
+    #[arg(long, value_name = "SCOPE", num_args = 0.., conflicts_with_all = ["clear", "all"])]
     planned: Option<Vec<String>>,
     /// Publish every worktree of this clone whose branch an issue records, reading what they
     /// share of Multica once. A worktree another publish or work call holds is published once that
     /// call ends.
-    #[arg(long, conflicts_with_all = ["issue", "take_over", "clear"])]
+    #[arg(long, conflicts_with_all = ["issue", "clear"])]
     all: bool,
     /// Write only while this checkout is on this branch, whatever else is asked. On another
     /// branch or none, nothing is written and the publish says why. The branch is read once, so
@@ -161,17 +151,6 @@ enum ReportFormat {
     Json,
 }
 
-/// A positive duration with units, as the repository contract writes one.
-fn positive_duration(text: &str) -> Result<SignedDuration, String> {
-    match text.parse::<SignedDuration>() {
-        Ok(duration) if duration.is_positive() => Ok(duration),
-        Ok(_) => Err(format!("`{text}` is not positive")),
-        Err(_) => Err(format!(
-            "`{text}` is not a duration with units, such as `90s`, `20m` or `1h 30m`"
-        )),
-    }
-}
-
 /// Why `coflight publish` did not publish what it was asked to.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -179,40 +158,36 @@ pub struct PublishError(Box<dyn Error + Send + Sync>);
 
 /// Publishes the work of the checkout the current directory is in to the issue its branch
 /// records, as a snapshot in the issue's metadata, as `args` asks, or of every worktree of its
-/// clone with `--all`, and writes to `out` what it did, or why there was nothing to publish: a
-/// line for each worktree, or the publish report.
+/// clone with `--all`, and writes to `out` what it did, or why there was nothing to publish, such
+/// as a branch no issue records: a line for each worktree, or the publish report.
 ///
 /// # Errors
 ///
-/// Returns why it could not publish what it was asked to, such as another checkout's snapshot
-/// that still holds, or what it did when it published but could not bring a scope notice up to
-/// date. With `--all`, it returns every worktree's line when one of them failed so, after
+/// Returns why it could not publish what it was asked to, such as a scopes command that failed,
+/// or what it did when it published but could not bring a scope notice up to date. With `--all`, it returns every worktree's line when one of them failed so, after
 /// publishing the others. As JSON, it writes the report first and returns how many worktrees
 /// failed so; it writes none when it could try no worktree.
 pub fn publish(args: &PublishArgs, out: &mut dyn Write) -> Result<(), PublishError> {
     let failing = |error: Box<dyn Error + Send + Sync>| PublishError(error);
-    let publishing = match (&args.planned, args.valid_for) {
+    let publishing = match &args.planned {
         _ if args.clear => publish::Publishing::Clear {
             issue: args.issue.clone(),
         },
-        (Some(scopes), _) => publish::Publishing::Planned {
+        Some(scopes) => publish::Publishing::Planned {
             issue: args.issue.clone(),
             scopes: scopes.clone(),
         },
-        (None, Some(valid_for)) => publish::Publishing::Work {
-            valid_for,
+        None => publish::Publishing::Work {
             issue: args.issue.clone(),
-            take_over: args.take_over,
         },
-        (None, None) => unreachable!("clap requires --valid-for unless --clear or --planned"),
     };
     let dir = std::env::current_dir().map_err(|error| failing(error.into()))?;
     let git = Git::discover(&dir).map_err(|error| failing(error.into()))?;
     let (multica, now) = (Multica::from_env(), jiff::Timestamp::now());
     let zone = TimeZone::system();
     let outcomes = match publishing {
-        publish::Publishing::Work { valid_for, .. } if args.all => {
-            publish::publish_all(&git, &multica, valid_for, RanIn::from_env(), now)
+        publish::Publishing::Work { .. } if args.all => {
+            publish::publish_all(&git, &multica, RanIn::from_env(), now)
                 .map_err(|error| failing(error.into()))?
         }
         publishing => {
@@ -811,13 +786,7 @@ pub fn work(args: &WorkArgs, out: &mut dyn Write) -> Result<(), WorkError> {
     let failing = |error: Box<dyn Error + Send + Sync>| WorkError(error);
     let dir = std::env::current_dir().map_err(|error| failing(error.into()))?;
     let git = Git::discover(&dir).map_err(|error| failing(error.into()))?;
-    let outcome = work::run(
-        &git,
-        &Multica::from_env(),
-        &args.call(),
-        RanIn::from_env(),
-        jiff::Timestamp::now(),
-    );
+    let outcome = work::run(&git, &Multica::from_env(), &args.call(), RanIn::from_env());
     match args.format {
         ReportFormat::Text => {
             let outcome = outcome.map_err(|error| failing(error.into()))?;
