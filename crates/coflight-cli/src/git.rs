@@ -249,22 +249,6 @@ impl Git {
         Ok(self.has_fetched_branch(branch)?.then(|| branch.to_owned()))
     }
 
-    /// The value this clone's own configuration gives `key`, or `None` when it gives none.
-    pub(crate) fn local_config(&self, key: &str) -> Result<Option<String>, GitError> {
-        let args = ["config", "--local", "--get", key];
-        let output = self.call(&args, None)?;
-        match output.status.code() {
-            Some(0) => Ok(Some(text(&args, output)?.trim_end().to_owned())),
-            Some(1) => Ok(None),
-            _ => Err(failed(&args, &output)),
-        }
-    }
-
-    /// Sets `key` to `value` in this clone's own configuration.
-    pub(crate) fn set_local_config(&self, key: &str, value: &str) -> Result<(), GitError> {
-        self.success(&["config", "--local", key, value]).map(drop)
-    }
-
     /// The repository the remote is, as Multica tells repositories apart, from its URL with git's
     /// `insteadOf` rewrites applied.
     pub(crate) fn repository(&self) -> Result<RepositoryIdentity, GitError> {

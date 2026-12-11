@@ -137,7 +137,7 @@
           "type": "array"
         },
         "sharing": {
-          "description": "The issues whose current snapshots name scopes this issue's does, with those scopes.",
+          "description": "The issues whose snapshots name scopes this issue's does, with those scopes.",
           "items": {
             "$ref": "#/$defs/Sharing"
           },
@@ -243,7 +243,7 @@
       "type": "object"
     },
     "Sharing": {
-      "description": "Another unfinished issue whose current snapshot names scopes this issue's does.",
+      "description": "Another unfinished issue whose snapshot names scopes this issue's does.",
       "properties": {
         "issue": {
           "description": "Its key.",
@@ -383,24 +383,6 @@
           "type": "object"
         },
         {
-          "description": "Another clone took the issue over from this one. `--take-over` takes it back.",
-          "properties": {
-            "issue": {
-              "description": "The issue's key.",
-              "type": "string"
-            },
-            "reason": {
-              "const": "handed_over",
-              "type": "string"
-            }
-          },
-          "required": [
-            "reason",
-            "issue"
-          ],
-          "type": "object"
-        },
-        {
           "description": "The worktree's directory is gone, though git still lists it.",
           "properties": {
             "reason": {
@@ -442,18 +424,11 @@
             "scopes": {
               "$ref": "#/$defs/PublishedScopes",
               "description": "The scopes the snapshot names."
-            },
-            "valid_until": {
-              "description": "When the snapshot stops holding, in RFC 3339.",
-              "format": "date-time",
-              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
-              "type": "string"
             }
           },
           "required": [
             "outcome",
             "issue",
-            "valid_until",
             "scopes",
             "paths_with_line_breaks",
             "notices"
@@ -461,7 +436,7 @@
           "type": "object"
         },
         {
-          "description": "The snapshot already says the same and holds long enough, so nothing was written.",
+          "description": "The snapshot already says the same, so nothing was written.",
           "properties": {
             "issue": {
               "description": "The issue's key.",
@@ -480,18 +455,11 @@
               "format": "uint",
               "minimum": 0,
               "type": "integer"
-            },
-            "valid_until": {
-              "description": "When the snapshot stops holding, in RFC 3339.",
-              "format": "date-time",
-              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
-              "type": "string"
             }
           },
           "required": [
             "outcome",
             "issue",
-            "valid_until",
             "paths_with_line_breaks",
             "notices"
           ],
@@ -553,7 +521,7 @@
         },
         {
           "$ref": "#/$defs/Skip",
-          "description": "Nothing was published here, which a periodic publish meets on any branch.",
+          "description": "Nothing was published here, as a git hook's publish finds on a branch no issue records.",
           "properties": {
             "outcome": {
               "const": "skipped",

@@ -32,7 +32,7 @@ const VERSION: u32 = 0;
 /// How an issue names a scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Naming {
-    /// Its checkout's work changed what the scope names, as its current snapshot says.
+    /// Its checkout's work changed what the scope names, as its snapshot says.
     Changed,
     /// It declared the scope planned, before changing it.
     Planned,
@@ -83,8 +83,8 @@ impl Named {
     }
 }
 
-/// The scopes an issue names: those `snapshot`, its current snapshot, names, as changed, and its
-/// `planned` scopes besides. A scope it both changed and planned is changed.
+/// The scopes an issue names: those its `snapshot` names, as changed, and its `planned` scopes
+/// besides. A scope it both changed and planned is changed.
 pub(crate) fn named(
     snapshot: Option<&Snapshot>,
     planned: Option<&BTreeMap<Scope, Timestamp>>,
@@ -113,14 +113,13 @@ pub(crate) fn compared(issue: &Issue, other: &Issue) -> bool {
         && issue.parent.as_ref() != Some(&other.id)
 }
 
-/// The scopes `other` names at `now`, or `None` when they are not known: its snapshot expired or
-/// cannot be read, so what its checkout holds now is not known, or its planned scopes cannot be
-/// read.
-pub(crate) fn named_by(other: &Issue, now: Timestamp) -> Option<BTreeMap<Scope, Named>> {
-    let snapshot = match Published::of(other, now) {
-        Published::Current(snapshot) => Some(snapshot),
+/// The scopes `other` names, or `None` when they are not known: its snapshot or its planned
+/// scopes cannot be read.
+pub(crate) fn named_by(other: &Issue) -> Option<BTreeMap<Scope, Named>> {
+    let snapshot = match Published::of(other) {
+        Published::Snapshot(snapshot) => Some(snapshot),
         Published::None => None,
-        Published::Stale(_) | Published::Unreadable(_) => return None,
+        Published::Unreadable(_) => return None,
     };
     let planned = match Planned::of(other) {
         Planned::Declared(planned) => Some(planned.scopes),
@@ -301,12 +300,7 @@ impl fmt::Display for InZone<'_, Notices> {
 /// `snapshot` records neither a notice on nor an intent to tell. Returns whether it wrote any, in
 /// which case the publish writes the snapshot before comparing, so that a notice posted and then
 /// not recorded is still looked for.
-pub(crate) fn intend(
-    issue: &Issue,
-    snapshot: &mut Snapshot,
-    others: &[Issue],
-    now: Timestamp,
-) -> bool {
+pub(crate) fn intend(issue: &Issue, snapshot: &mut Snapshot, others: &[Issue]) -> bool {
     let ours = named(Some(snapshot), Planned::of(issue).scopes());
     let mut intended = false;
     for other in others {
@@ -314,7 +308,7 @@ pub(crate) fn intend(
         if snapshot.told.contains_key(id) || snapshot.telling.contains_key(id) {
             continue;
         }
-        if let Some(theirs) = named_by(other, now)
+        if let Some(theirs) = named_by(other)
             && !shared(&ours, &theirs).is_empty()
         {
             snapshot
@@ -327,32 +321,31 @@ pub(crate) fn intend(
 }
 
 /// Compares the scopes `issue` names, by `snapshot`, which this publish writes for it, and by its
-/// planned scopes, with those `others` name, the unfinished issues `issue` is compared with, at
-/// `now`, and tells each of them on its issue what they share, saying it ran where `ran_in` says,
-/// recording in `snapshot.told` each notice it posted and has not withdrawn: a
-/// notice when there is none, a reply in its thread when they share scopes it did not tell, and
-/// the notice withdrawn when they share none. A notice changes
-/// only by replies and its thread's resolution, which any member may make, so whoever publishes
-/// the issue after the one who posted it can withdraw it. Sharing fewer scopes is not told, and nor
-/// is a scope one of them planned that it now changed. An issue whose snapshot expired or whose
-/// snapshot or planned scopes cannot be read is left alone, since what it names now is not known. A notice on an issue no longer among `others` is
-/// forgotten unedited: that issue finished, was deleted or is no longer compared, and an edit
-/// would bring it back to its people for nothing. Its own notice on `issue` then holds no more,
-/// and nothing of its publishes will withdraw it, so a reply under it says so. An issue
-/// `snapshot.telling` names has its thread read for a notice this issue left unrecorded, which is
-/// recorded while they share scopes and withdrawn once they share none.
+/// planned scopes, with those `others` name, the unfinished issues `issue` is compared with, and
+/// tells each of them on its issue what they share, saying it ran where `ran_in` says, recording
+/// in `snapshot.told` each notice it posted and has not withdrawn: a notice when there is none, a
+/// reply in its thread when they share scopes it did not tell, and the notice withdrawn when they
+/// share none. A notice changes only by replies and its thread's resolution, which any member may
+/// make, so whoever publishes the issue after the one who posted it can withdraw it. Sharing fewer
+/// scopes is not told, and nor is a scope one of them planned that it now changed. An issue whose
+/// snapshot or planned scopes cannot be read is left alone, since what it names is not known. A
+/// notice on an issue no longer among `others` is forgotten unedited: that issue finished, was
+/// deleted or is no longer compared, and an edit would bring it back to its people for nothing.
+/// Its own notice on `issue` then holds no more, and nothing of its publishes will withdraw it, so
+/// a reply under it says so. An issue `snapshot.telling` names has its thread read for a notice
+/// this issue left unrecorded, which is recorded while they share scopes and withdrawn once they
+/// share none.
 pub(crate) fn compare(
     multica: &Multica,
     issue: &Issue,
     snapshot: &mut Snapshot,
     others: &[Issue],
     ran_in: &RanIn,
-    now: Timestamp,
 ) -> Notices {
     let mut notices = Notices::default();
     let ours = named(Some(snapshot), Planned::of(issue).scopes());
     for other in others.iter().filter(|other| other.id != issue.id) {
-        let Some(theirs) = named_by(other, now) else {
+        let Some(theirs) = named_by(other) else {
             continue;
         };
         let shared = shared(&ours, &theirs);
@@ -771,9 +764,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agent_cli::Sessions;
     use crate::agent_cli::tests::{CLAUDE_ID, in_claude_code, in_codex, outside};
     use crate::git::CommitSha;
-    use crate::snapshot::{CheckoutId, KEY, ScopesFrom};
+    use crate::snapshot::{KEY, ScopesFrom};
 
     /// A `multica` that answers `issue timeline <id>` with `timeline-<id>.json`, or none, unless
     /// `unreadable-<id>` is there, posts a comment by saving its content in `posted-<n>`, and
@@ -810,22 +804,19 @@ esac
         Scope::of_line(name).unwrap().unwrap()
     }
 
-    /// A snapshot holding until minute 20 that named `scopes` first at the minutes given.
+    /// A snapshot that named `scopes` first at the minutes given.
     fn snapshot(scopes: &[(&str, i64)]) -> Snapshot {
         Snapshot {
-            checkout: CheckoutId::kept("c1".to_owned()),
             published_at: at(0),
-            valid_until: at(20),
             base: CommitSha::from_hex(&"a".repeat(40)),
             scopes: scopes
                 .iter()
                 .map(|(name, minute)| (scope(name), at(*minute)))
                 .collect(),
             scopes_from: ScopesFrom::Command,
-            handed_over: BTreeSet::new(),
+            sessions: Sessions::default(),
             told: BTreeMap::new(),
             telling: BTreeMap::new(),
-            published_in: None,
         }
     }
 
@@ -936,7 +927,6 @@ esac
             &mut ours,
             &theirs(&[("api:orders", 5)]),
             &RanIn::Run,
-            at(6),
         );
         assert_eq!(notices.done, [(IssueKey::from("APP-3"), Act::Told)]);
         assert_eq!(notices.sharing[0].scopes[0].there.at, at(5));
@@ -960,12 +950,11 @@ esac
             &mut ours,
             &theirs(&[("api:orders", 5)]),
             &RanIn::Run,
-            at(7),
         );
         assert_eq!(calls(root), before, "an unchanged pair asked Multica");
 
         let both = theirs(&[("api:orders", 5), ("db:orders", 8)]);
-        let notices = compare(&multica, &this, &mut ours, &both, &RanIn::Run, at(9));
+        let notices = compare(&multica, &this, &mut ours, &both, &RanIn::Run);
         assert_eq!(
             notices.done,
             [(
@@ -991,7 +980,6 @@ esac
             &mut ours,
             &theirs(&[("api:orders", 5)]),
             &RanIn::Run,
-            at(10),
         );
         assert_eq!(calls(root), before, "sharing fewer scopes was told");
 
@@ -1002,7 +990,6 @@ esac
             &mut ours,
             &theirs(&[("ui:cart", 5)]),
             &RanIn::Run,
-            at(11),
         );
         assert_eq!(notices.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         assert_withdrawn(root, &calls(root)[before.len()..], "c-1");
@@ -1015,7 +1002,6 @@ esac
             &mut ours,
             &theirs(&[("api:orders", 5)]),
             &RanIn::Run,
-            at(12),
         );
         assert_eq!(notices.done, [(IssueKey::from("APP-3"), Act::Told)]);
         assert_eq!(ours.told["issue-3"].comment, "c-4");
@@ -1037,7 +1023,6 @@ esac
             &mut ours,
             &theirs(&[("api:orders", 5)]),
             &in_claude_code(),
-            at(6),
         );
         let notice = posted(1);
         assert!(
@@ -1049,14 +1034,14 @@ esac
         timeline(root, &[("c-1", &notice, false)]);
 
         let both = theirs(&[("api:orders", 5), ("db:orders", 8)]);
-        compare(&multica, &this, &mut ours, &both, &in_codex(), at(9));
+        compare(&multica, &this, &mut ours, &both, &in_codex());
         assert!(
             posted(2).ends_with(" |\n\n- 세션: Codex `3a4b5c6d`\n"),
             "{}",
             posted(2)
         );
         let none = theirs(&[("ui:cart", 5)]);
-        compare(&multica, &this, &mut ours, &none, &outside(), at(10));
+        compare(&multica, &this, &mut ours, &none, &outside());
         assert!(
             posted(3).ends_with("없습니다.\n\n- 세션: 에이전트 세션을 찾지 못했습니다.\n"),
             "{}",
@@ -1065,7 +1050,7 @@ esac
     }
 
     #[test]
-    fn an_expired_snapshot_is_left_alone_a_removed_one_withdraws_and_a_notice_left_unrecorded_is_found()
+    fn an_unreadable_snapshot_is_left_alone_a_removed_one_withdraws_and_a_notice_left_unrecorded_is_found()
      {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -1087,33 +1072,22 @@ esac
             &mut ours,
             &[issue(3, Some(&snapshot(&[("api:orders", 5)])))],
             &RanIn::Run,
-            at(6),
         );
         assert_eq!(found.done, [(IssueKey::from("APP-3"), Act::Found)]);
         assert_eq!(ours.told["issue-3"].comment, "c-9");
         assert!(!root.join("posted-1").exists());
 
+        let mut unreadable = issue(3, None);
+        unreadable
+            .metadata
+            .insert(KEY.to_owned(), MetadataValue::String("{}".to_owned()));
         let before = calls(root);
-        compare(
-            &multica,
-            &this,
-            &mut ours,
-            &[issue(3, Some(&snapshot(&[("ui:cart", 5)])))],
-            &RanIn::Run,
-            at(30),
-        );
-        assert_eq!(calls(root), before, "an expired snapshot was compared");
+        compare(&multica, &this, &mut ours, &[unreadable], &RanIn::Run);
+        assert_eq!(calls(root), before, "an unreadable snapshot was compared");
         assert!(ours.told.contains_key("issue-3"));
 
         let before = calls(root);
-        let removed = compare(
-            &multica,
-            &this,
-            &mut ours,
-            &[issue(3, None)],
-            &RanIn::Run,
-            at(31),
-        );
+        let removed = compare(&multica, &this, &mut ours, &[issue(3, None)], &RanIn::Run);
         assert_eq!(removed.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         assert_withdrawn(root, &calls(root)[before.len()..], "c-9");
     }
@@ -1129,19 +1103,9 @@ esac
         let sharing = issue(3, Some(&snapshot(&[("api:orders", 5)])));
         let telling_3 = BTreeMap::from([("issue-3".to_owned(), "APP-3".to_owned())]);
 
-        assert!(intend(
-            &this,
-            &mut ours,
-            std::slice::from_ref(&sharing),
-            at(6)
-        ));
+        assert!(intend(&this, &mut ours, std::slice::from_ref(&sharing)));
         assert_eq!(ours.telling, telling_3);
-        assert!(!intend(
-            &this,
-            &mut ours,
-            std::slice::from_ref(&sharing),
-            at(6)
-        ));
+        assert!(!intend(&this, &mut ours, std::slice::from_ref(&sharing)));
 
         // The notice was posted and the snapshot recording it was not written; then the two parted.
         timeline(root, &[("c-9", live, false)]);
@@ -1152,7 +1116,6 @@ esac
             &mut ours,
             &[issue(3, Some(&snapshot(&[("ui:cart", 5)])))],
             &RanIn::Run,
-            at(7),
         );
         assert_eq!(parted.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         assert_withdrawn(root, &calls(root)[before.len()..], "c-9");
@@ -1215,7 +1178,6 @@ esac
             &mut ours,
             &[planning(issue(3, None), &[("api:orders", 2)])],
             &RanIn::Run,
-            at(6),
         );
         assert_eq!(told.done, [(IssueKey::from("APP-3"), Act::Told)]);
         let shared = &told.sharing[0].scopes[0];
@@ -1241,7 +1203,7 @@ esac
             issue(3, Some(&snapshot(&[("api:orders", 7)]))),
             &[("api:orders", 2)],
         );
-        let moved = compare(&multica, &this, &mut ours, &[changing], &RanIn::Run, at(8));
+        let moved = compare(&multica, &this, &mut ours, &[changing], &RanIn::Run);
         assert!(moved.done.is_empty(), "{:?}", moved.done);
         assert_eq!(moved.sharing[0].scopes[0].there.how, Naming::Changed);
         assert_eq!(
@@ -1264,7 +1226,6 @@ esac
             &mut ours,
             &[planning(issue(3, None), &[])],
             &RanIn::Run,
-            at(9),
         );
         assert_eq!(dropped.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
 
@@ -1276,7 +1237,6 @@ esac
             &mut ours,
             &[issue(4, Some(&snapshot(&[("ui:cart", 5)])))],
             &RanIn::Run,
-            at(10),
         );
         assert_eq!(planned_here.sharing[0].scopes[0].here.how, Naming::Planned);
     }
@@ -1317,7 +1277,6 @@ esac
             &mut ours,
             &[issue(3, Some(&snapshot(&[("ui:cart", 5)])))],
             &RanIn::Run,
-            at(6),
         );
         assert_eq!(withdrawn.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         let made = calls(root);
@@ -1342,7 +1301,6 @@ esac
             &mut ours,
             &[issue(3, Some(&snapshot(&[("api:orders", 5)])))],
             &RanIn::Run,
-            at(7),
         );
         assert_eq!(told.done, [(IssueKey::from("APP-3"), Act::Told)]);
     }
@@ -1371,7 +1329,6 @@ esac
                 Some(&snapshot(&[("api:orders", 5), ("db:orders", 5)])),
             )],
             &RanIn::Run,
-            at(6),
         );
         assert_eq!(again.done, [(IssueKey::from("APP-3"), Act::Told)]);
         assert!(
@@ -1388,7 +1345,7 @@ esac
             },
         );
         fs::write(root.join("timeline-issue-1.json"), "not a timeline").unwrap();
-        let unread = compare(&multica, &this, &mut ours, &[], &RanIn::Run, at(7));
+        let unread = compare(&multica, &this, &mut ours, &[], &RanIn::Run);
         assert_eq!(unread.done, []);
         assert_eq!(unread.failed.len(), 2, "{unread:?}");
         assert_eq!(
@@ -1408,7 +1365,7 @@ esac
         )
         .unwrap();
         let before = calls(root);
-        let forgotten = compare(&multica, &this, &mut ours, &[], &RanIn::Run, at(7));
+        let forgotten = compare(&multica, &this, &mut ours, &[], &RanIn::Run);
         assert_eq!(
             forgotten.done,
             [

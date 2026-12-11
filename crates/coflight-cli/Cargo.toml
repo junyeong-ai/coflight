@@ -22,7 +22,6 @@ path = "src/bin/coflight_codex.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-getrandom.workspace = true
 jiff.workspace = true
 schemars.workspace = true
 serde.workspace = true

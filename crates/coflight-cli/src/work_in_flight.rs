@@ -107,8 +107,8 @@ pub(crate) struct Tracked {
 }
 
 /// When the issue's timeline last recorded a status change or a comment: what people and sessions
-/// did on it. A tool's metadata write, such as a snapshot's renewal, records nothing there, though
-/// it moves the issue's `last_activity_at`.
+/// did on it. A tool's metadata write, such as a snapshot, records nothing there, though it moves
+/// the issue's `last_activity_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Recorded {
     /// Its work is not under way, so it is only counted and its timeline is not read.
@@ -414,22 +414,17 @@ impl WorkInFlight {
     }
 
     /// The pairs of issues that name a scope both, as a scope notice tells them: compared with each
-    /// other, of one project or recording one repository, at least one with a snapshot that holds,
-    /// and with what each names known. Each pair once, the issue listed first holding it.
+    /// other, of one project or recording one repository, at least one with a snapshot, and with
+    /// what each names known. Each pair once, the issue listed first holding it.
     pub(crate) fn sharing(&self) -> Vec<Listed<'_, (&Tracked, Vec<SharedScope>)>> {
         let issues: Vec<(&Group, &Tracked)> = self.issues().collect();
         let named: Vec<_> = issues
             .iter()
-            .map(|(_, tracked)| scope_notice::named_by(&tracked.issue, self.at))
+            .map(|(_, tracked)| scope_notice::named_by(&tracked.issue))
             .collect();
         let publishing: Vec<bool> = issues
             .iter()
-            .map(|(_, tracked)| {
-                matches!(
-                    Published::of(&tracked.issue, self.at),
-                    Published::Current(_)
-                )
-            })
+            .map(|(_, tracked)| Published::of(&tracked.issue).snapshot().is_some())
             .collect();
         let mut pairs = Vec::new();
         for (index, (group, tracked)) in issues.iter().enumerate() {

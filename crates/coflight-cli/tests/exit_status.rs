@@ -45,10 +45,7 @@ fn a_failed_report_ends_with_1_and_an_argument_it_cannot_read_with_2() {
 
     // A clone with no `origin` names no repository, so both fail once they have a worktree to try.
     for (args, failed) in [
-        (
-            &["publish", "--valid-for", "20m", "--format", "json"][..],
-            "/worktrees/0/outcome",
-        ),
+        (&["publish", "--format", "json"][..], "/worktrees/0/outcome"),
         (&["work", "review", "--format", "json"][..], "/outcome"),
     ] {
         let output = coflight(dir.path(), args);
@@ -63,6 +60,70 @@ fn a_failed_report_ends_with_1_and_an_argument_it_cannot_read_with_2() {
 
     let output = coflight(dir.path(), &["work", "review", "--round", "0"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+/// A `multica` that knows the statuses `todo` and `done` and lists no issue.
+const MULTICA_WITHOUT_ISSUES: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "issue-status list") printf '%s' '[{"key": "todo", "category": "todo"}, {"key": "done", "category": "done"}]' ;;
+  "issue list") printf '%s' '{"issues": [], "has_more": false}' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+"#;
+
+#[test]
+fn a_publish_on_a_branch_no_issue_records_says_so_on_stdout_and_ends_with_0_and_a_failure_with_1() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    git(
+        &checkout,
+        &["init", "--quiet", "--initial-branch=feature/x"],
+    );
+    git(
+        &checkout,
+        &["remote", "add", "origin", "https://example.com/app.git"],
+    );
+    let multica = dir.path().join("multica");
+    std::fs::write(&multica, MULTICA_WITHOUT_ISSUES).unwrap();
+    std::fs::set_permissions(&multica, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let publish = |multica: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_coflight"))
+            .arg("publish")
+            .current_dir(&checkout)
+            .env("MULTICA_CLI_PATH", multica)
+            .output()
+            .unwrap()
+    };
+
+    // A git hook runs `coflight publish >/dev/null` on every branch, so this line is hidden there.
+    let unrecorded = publish(&multica);
+    assert_eq!(
+        (
+            unrecorded.status.code(),
+            String::from_utf8(unrecorded.stdout).unwrap(),
+            String::from_utf8(unrecorded.stderr).unwrap()
+        ),
+        (
+            Some(0),
+            "Nothing to publish: no issue records the branch `feature/x` in this repository. Publish with --issue <key> to record it for one.\n".to_owned(),
+            String::new()
+        )
+    );
+
+    let failed = publish(&dir.path().join("no-multica"));
+    assert_eq!(
+        (failed.status.code(), failed.stdout.as_slice()),
+        (Some(1), &b""[..]),
+        "{failed:?}"
+    );
+    assert!(
+        String::from_utf8(failed.stderr)
+            .unwrap()
+            .starts_with("Error: "),
+    );
 }
 
 /// Runs `coflight validate` with `args` in `dir`, with `document` on its standard input.

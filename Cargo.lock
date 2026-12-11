@@ -167,7 +167,6 @@ dependencies = [
  "coflight-contract",
  "coflight-multica",
  "coflight-process",
- "getrandom",
  "jiff",
  "schemars",
  "serde",
