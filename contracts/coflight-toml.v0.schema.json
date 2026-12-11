@@ -1,0 +1,197 @@
+{
+  "$defs": {
+    "BranchesCommand": {
+      "additionalProperties": false,
+      "description": "The command that prints where the work on each branch stands. `coflight branches` runs it at the\ncheckout's root after fetching the base branch, and reads this command\nfrom the contract the base branch holds at that commit, which it names in\n`COFLIGHT_BASE_BRANCH_HEAD` beside the base branch's name in `COFLIGHT_BASE_BRANCH`. Its standard\ninput lists the branches the repository's unfinished issues record, one to a line. It prints\n`coflight-branches.v1`, answering each branch it was given once, with `unknown` for one it\ncannot tell. When it fails, prints what does not fit, or leaves a branch it was given\nunanswered, nothing is written.",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/Run",
+          "description": "The command line."
+        },
+        "timeout": {
+          "$ref": "#/$defs/Timeout",
+          "description": "How long it may run before it is stopped and counted as failed."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "RoadmapCommand": {
+      "additionalProperties": false,
+      "description": "The command that prints the repository's roadmap items. `coflight roadmap` runs it at the\ncheckout's root after fetching the base branch, and reads this command\nfrom the contract the base branch holds at that commit, which it names in\n`COFLIGHT_BASE_BRANCH_HEAD` beside the base branch's name in `COFLIGHT_BASE_BRANCH`: the command\nreads the roadmap there too. Its standard input lists the keys of the items whose issues are\nunfinished, one to a line. It prints `coflight-roadmap-items.v1`: every item the roadmap plans,\nand for each key it was given that the roadmap no longer plans, whether that item was done,\ndropped or is unknown. When it fails, prints what does not fit, or leaves a key it was given\nunanswered, nothing is written.",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/Run",
+          "description": "The command line."
+        },
+        "timeout": {
+          "$ref": "#/$defs/Timeout",
+          "description": "How long it may run before it is stopped and counted as failed."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "Run": {
+      "description": "A command line, run with `sh -c` at the checkout's root.",
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "ScopePrefix": {
+      "description": "A beginning a scope may have: text that is not empty and holds no whitespace.",
+      "examples": [
+        "api:",
+        "unit:payments/"
+      ],
+      "pattern": "^\\S+$",
+      "type": "string"
+    },
+    "ScopesCommand": {
+      "additionalProperties": false,
+      "description": "A command that names the scopes a checkout's work touches. `coflight publish` runs it at the\ncheckout's root with the paths the checkout changed since its base commit on its standard input,\none per line, and the issue key, the issue branch, the base branch and the base commit in\n`COFLIGHT_ISSUE_KEY`, `COFLIGHT_ISSUE_BRANCH`, `COFLIGHT_BASE_BRANCH` and\n`COFLIGHT_BASE_COMMIT`. It prints one scope per\nline: text without whitespace, whose meaning the repository decides, such as an API, a migration\nchain or a path it must never change silently. Scopes are compared between the issues of one\nMultica project whatever repository each records, and between those of other projects that\nrecord the same repository, so repositories that serve and use one API name it alike.",
+      "properties": {
+        "prefixes": {
+          "description": "The beginnings a scope may have, each listed once. A publish whose command prints a scope\nthat begins with none of them writes nothing. They are read at the base commit with the rest\nof the contract, so a branch's own change widens them only once it lands. Without them, any\nscope is accepted.",
+          "items": {
+            "$ref": "#/$defs/ScopePrefix"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "run": {
+          "$ref": "#/$defs/Run",
+          "description": "The command line."
+        },
+        "timeout": {
+          "$ref": "#/$defs/Timeout",
+          "description": "How long it may run before it is stopped and counted as failed."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "SetupCommand": {
+      "additionalProperties": false,
+      "description": "A command that prepares a fresh checkout.",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/Run",
+          "description": "The command line."
+        },
+        "timeout": {
+          "$ref": "#/$defs/Timeout",
+          "description": "How long it may run before it is stopped and counted as failed."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "Timeout": {
+      "default": "10m",
+      "description": "A positive duration with units, such as `90s`, `10m` or `1h 30m`.",
+      "examples": [
+        "90s",
+        "10m",
+        "1h 30m"
+      ],
+      "type": "string"
+    },
+    "Writable": {
+      "additionalProperties": false,
+      "description": "A path outside the workdir that the agent CLI's commands in a run may write.",
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/WritablePath",
+          "description": "The path. Where a tool writes somewhere else on another system, list each, such as\n`~/Library/pnpm/store` on macOS and `~/.local/share/pnpm/store` on Linux. A path a machine\ndoes not have keeps no agent CLI from starting there."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "WritablePath": {
+      "description": "A directory or file from the home directory (`~/`) or the root (`/`), with `/` between its components. Not the home directory or the root themselves, no `*`, `?` or `[`, and no empty, `.` or `..` component.",
+      "examples": [
+        "~/.cargo/registry",
+        "~/Library/pnpm/store"
+      ],
+      "pattern": "^(~/|/).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What a repository declares for Coflight to follow, in `coflight.toml` at its root.",
+  "properties": {
+    "branches": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BranchesCommand"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Prints where the work on each branch stands, as the repository reads it from git, which\n`coflight branches` brings each branch's issue to. Without it, the work verbs move the issues\nas the repository's tooling calls them."
+    },
+    "roadmap": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RoadmapCommand"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Prints the items of the repository's roadmap, which `coflight roadmap` keeps as Multica\nissues so that the work not started yet is on the board. Without it, a repository's roadmap\nis the issues people create in Multica."
+    },
+    "scopes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScopesCommand"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Names the scopes a checkout's work touches, which `coflight publish` puts in the issue's\nsnapshot so that issues sharing a scope are told of each other. Without it, a snapshot names\nno scopes and says that no command names them."
+    },
+    "setup": {
+      "description": "Commands that prepare a fresh checkout, such as installing dependencies. In a Multica run the\nwrapper runs them in order at the checkout's root, outside the sandbox, before the agent CLI\nstarts.",
+      "items": {
+        "$ref": "#/$defs/SetupCommand"
+      },
+      "type": "array"
+    },
+    "version": {
+      "const": 0,
+      "description": "The contract version. This version of Coflight reads `0`.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "writable": {
+      "description": "Where the agent CLI's commands in a run may write outside the workdir and the temporary\nfolder, such as the caches of the tools they run. Each path is listed once.",
+      "items": {
+        "$ref": "#/$defs/Writable"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "coflight.toml",
+  "type": "object"
+}

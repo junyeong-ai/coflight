@@ -1,0 +1,1027 @@
+//! The work in flight of a workspace as a Multica doc, for the people who follow the work: what
+//! waits on a person to decide first, then the issues under way by project, all in tables, since Multica's
+//! mobile app shows a Mermaid block as code. It ends with a marker the next write reads: the digest
+//! of what it says, so a gathering that found nothing new writes nothing, and the proof that
+//! Coflight wrote it, so a doc a person wrote is never replaced.
+
+use std::fmt::Write as _;
+
+use coflight_multica::{
+    Blocker, DocId, Issue, IssueRun, Multica, MulticaError, Project, RunState, User, Visibility,
+};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+use super::{Decisions, Grouping, Listed, Projects, Recorded, Runs, SHOWN, Tracked, WorkInFlight};
+use crate::planned_scopes::Planned;
+use crate::snapshot::{self, Published, ScopesFrom};
+use crate::{marker, sha256};
+
+/// How many of an issue's scopes its row names.
+const PUBLISHED_SCOPES: usize = 3;
+
+/// How many characters of a comment's first line a cell shows.
+const COMMENT_SHOWN: usize = 100;
+
+/// The title of a doc this writes.
+const TITLE: &str = "진행 중인 작업";
+/// The kind of the marker that ends a doc this writes.
+const KIND: &str = "work-in-flight";
+/// The version of that marker's form.
+const VERSION: u32 = 0;
+
+/// Where a gathering is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// A doc made for it.
+    New,
+    /// A doc an earlier write made.
+    Existing(DocId),
+}
+
+/// What writing did, to which doc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Written {
+    Created(DocId),
+    Updated(DocId),
+    /// The doc already said the same.
+    Unchanged(DocId),
+}
+
+/// Why a gathering was not written.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DocError {
+    #[error(transparent)]
+    Multica(#[from] MulticaError),
+    #[error(
+        "a doc is read by every member of the workspace, so it does not show the projects gathered across the whole workspace; name the projects to show"
+    )]
+    WholeWorkspace,
+    #[error(
+        "project `{0}` is not visible to the whole workspace, so a doc everyone reads does not show it"
+    )]
+    NotShared(String),
+    #[error(
+        "doc `{0}` does not end with the marker Coflight writes, so it is not replaced; it may be a doc a person wrote"
+    )]
+    NotWritten(DocId),
+}
+
+/// Gathers the work in flight of `projects` and writes it to `target`, when they are named projects
+/// the whole workspace can see. A doc is read by every member of the workspace, so it shows no project
+/// that only some of them can.
+pub(crate) fn write(
+    multica: &Multica,
+    projects: Projects,
+    target: &Target,
+    zone: &TimeZone,
+) -> Result<Written, DocError> {
+    let Projects::Named(named) = &projects else {
+        return Err(DocError::WholeWorkspace);
+    };
+    if let Some(project) = named
+        .iter()
+        .find(|project| project.visibility != Visibility::Workspace)
+    {
+        return Err(DocError::NotShared(project.title.clone()));
+    }
+    let viewer = multica.signed_in_user()?;
+    let work = super::gather(multica, projects)?;
+    let body = body(&work, &viewer, zone);
+    let digest = sha256::hex(body.as_bytes());
+    let content = format!(
+        "{}{body}\n{}",
+        heading(&work, zone),
+        marker::block(KIND, &format!("version={VERSION} digest={digest}"))
+    );
+    match target {
+        Target::New => Ok(Written::Created(multica.create_doc(TITLE, &content)?.id)),
+        Target::Existing(id) => {
+            let doc = multica.doc(id)?;
+            match digest_in(&doc.content) {
+                None => Err(DocError::NotWritten(id.clone())),
+                Some(written) if written == digest => Ok(Written::Unchanged(id.clone())),
+                Some(_) => {
+                    multica.update_doc(id, doc.revision, &content)?;
+                    Ok(Written::Updated(id.clone()))
+                }
+            }
+        }
+    }
+}
+
+/// `work` as the Markdown a doc holds, without the marker, for `viewer`, who gathered it, with its
+/// times in `zone`.
+pub(crate) fn render(work: &WorkInFlight, viewer: &User, zone: &TimeZone) -> String {
+    heading(work, zone) + &body(work, viewer, zone)
+}
+
+/// The title and when the work was gathered: the part of a doc that changes at every gathering.
+fn heading(work: &WorkInFlight, zone: &TimeZone) -> String {
+    format!("# {TITLE}\n\n- 모은 때: {}\n", local(work.at, zone))
+}
+
+/// What the doc says of the work: the counts and whose view it is, what waits on a person to
+/// decide, the issues waiting on others, and the issues under way by project.
+fn body(work: &WorkInFlight, viewer: &User, zone: &TimeZone) -> String {
+    let time = |at: Timestamp| local(at, zone);
+    let decisions = work.decisions();
+    let under_way = work
+        .issues()
+        .filter(|(_, tracked)| tracked.under_way)
+        .count();
+    let mut body = String::new();
+    let _ = writeln!(
+        body,
+        "- 사람이 정할 일 {}건. 진행 중인 이슈 {under_way}건, 시작 전 이슈 {}건입니다.",
+        decisions.count(),
+        work.issues().count() - under_way
+    );
+    let unreadable = work.unreadable();
+    if unreadable > 0 {
+        let _ = writeln!(
+            body,
+            "- 이슈 {unreadable}건은 타임라인이나 실행을 읽지 못했습니다. 표에 \"읽을 수 없음\"으로 보입니다."
+        );
+    }
+    let _ = writeln!(
+        body,
+        "- 모은 사람: {}. 이 사람이 볼 수 있는 이슈만 담습니다.",
+        cell(&viewer.name)
+    );
+    if let Projects::Named(projects) = &work.projects {
+        let titles: Vec<String> = projects
+            .iter()
+            .map(|project| cell(&project.title))
+            .collect();
+        let _ = writeln!(body, "- 프로젝트: {}", titles.join(", "));
+    }
+    body.push_str("- 이 문서는 모은 때의 사본입니다.\n");
+    let _ = writeln!(
+        body,
+        "- 시각은 모두 UTC{} 기준입니다.",
+        work.at.to_zoned_datetime(zone.clone()).strftime("%:z")
+    );
+    for_a_person(&mut body, &decisions, &time);
+    table(
+        &mut body,
+        "## 다른 이슈를 기다리는 이슈",
+        &["이슈", "프로젝트", "기다리는 이슈"],
+        &work.blocked(),
+        |entry| {
+            let waits: Vec<String> = entry
+                .fact
+                .iter()
+                .map(|blocker| blocker_cell(blocker, work.holds(&blocker.issue)))
+                .collect();
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+                waits.join("<br>"),
+            ]
+        },
+    );
+    by_project(&mut body, work, &time);
+    body
+}
+
+/// What waits on a person to decide, each kind in a table when there are any.
+fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Timestamp) -> String) {
+    body.push_str("\n## 사람이 정할 일\n");
+    if decisions.count() == 0 {
+        body.push_str("\n없습니다.\n");
+        return;
+    }
+    table(
+        body,
+        "### 멈춘 실행",
+        &["이슈", "프로젝트", "담당", "마지막 실행"],
+        &decisions.stopped,
+        |entry| {
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+                assignee_cell(entry.tracked),
+                run_cell(entry.fact, time),
+            ]
+        },
+    );
+    table(
+        body,
+        "### 차단 이슈 없이 기다리는 이슈",
+        &["이슈", "프로젝트", "담당", "마지막 기록", "최근 댓글"],
+        &decisions.waiting,
+        |entry| {
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+                assignee_cell(entry.tracked),
+                recorded_cell(entry.tracked, time),
+                comment_cell(entry.tracked),
+            ]
+        },
+    );
+    table(
+        body,
+        "### 로드맵에서 빠져 사람이 닫을 항목",
+        &["이슈", "프로젝트"],
+        &decisions.departed,
+        |entry| {
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+            ]
+        },
+    );
+    table(
+        body,
+        "### 같은 범위를 내는 이슈",
+        &["이슈", "프로젝트", "함께 내는 이슈", "범위"],
+        &decisions.sharing,
+        |entry| {
+            let (other, shared) = &entry.fact;
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+                issue_cell(&other.issue),
+                first_scopes(shared.iter().map(|shared| &shared.scope)),
+            ]
+        },
+    );
+}
+
+/// A table of the unfinished issues of each project, and a line for each project named that has
+/// none.
+fn by_project(body: &mut String, work: &WorkInFlight, time: &impl Fn(Timestamp) -> String) {
+    body.push_str("\n## 프로젝트별 진행 중인 이슈\n");
+    let empty: Vec<&Project> = match &work.projects {
+        Projects::Named(projects) => projects
+            .iter()
+            .filter(|project| {
+                !work.groups.iter().any(|group| {
+                    matches!(&group.grouping, Grouping::Project(held) if held.id == project.id)
+                })
+            })
+            .collect(),
+        Projects::All => Vec::new(),
+    };
+    for group in &work.groups {
+        let _ = writeln!(body, "\n### {}\n", group_cell(&group.grouping));
+        let (stale, under_way): (Vec<&Tracked>, Vec<&Tracked>) =
+            group.under_way().partition(|tracked| {
+                matches!(Published::of(&tracked.issue, work.at), Published::Stale(_))
+            });
+        if under_way.is_empty() && stale.is_empty() {
+            body.push_str("진행 중인 이슈가 없습니다.\n");
+        }
+        if !under_way.is_empty() {
+            issues_table(body, &under_way, work, time);
+        }
+        if !stale.is_empty() {
+            let _ = writeln!(
+                body,
+                "\n아래 {}건은 게시가 만료되었습니다. checkout이 마지막 게시에서 약속한 때까지 다시 게시하지 않았습니다.\n",
+                stale.len()
+            );
+            issues_table(body, &stale, work, time);
+        }
+        let not_started = group.not_started();
+        if not_started > 0 {
+            let _ = writeln!(
+                body,
+                "\n시작 전 이슈 {not_started}건은 표에 넣지 않았습니다."
+            );
+        }
+    }
+    for project in empty {
+        let _ = writeln!(
+            body,
+            "\n### {}\n\n진행 중인 이슈가 없습니다.",
+            cell(&project.title)
+        );
+    }
+}
+
+/// A table of `issues`, with the columns any of them fills.
+fn issues_table(
+    body: &mut String,
+    issues: &[&Tracked],
+    work: &WorkInFlight,
+    time: &impl Fn(Timestamp) -> String,
+) {
+    let columns: Vec<Column> = Column::ALL
+        .into_iter()
+        .filter(|column| {
+            issues
+                .iter()
+                .any(|tracked| column.filled_by(tracked, work.at))
+        })
+        .collect();
+    let headings: Vec<&str> = columns.iter().map(|column| column.heading()).collect();
+    rows(body, &headings, issues, |tracked| {
+        columns
+            .iter()
+            .map(|column| column.cell(tracked, work, time))
+            .collect()
+    });
+}
+
+/// A column of the table of issues under way. One that only some ways of working fill, such as a
+/// parent issue, a snapshot or an agent's runs, is left out of a table no row of which fills it.
+#[derive(Debug, Clone, Copy)]
+enum Column {
+    Issue,
+    Parent,
+    Status,
+    Assignee,
+    Recorded,
+    Comment,
+    Run,
+    Published,
+}
+
+impl Column {
+    const ALL: [Self; 8] = [
+        Self::Issue,
+        Self::Parent,
+        Self::Status,
+        Self::Assignee,
+        Self::Recorded,
+        Self::Comment,
+        Self::Run,
+        Self::Published,
+    ];
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Issue => "이슈",
+            Self::Parent => "상위 이슈",
+            Self::Status => "상태",
+            Self::Assignee => "담당",
+            Self::Recorded => "마지막 기록",
+            Self::Comment => "최근 댓글",
+            Self::Run => "마지막 실행",
+            Self::Published => "게시",
+        }
+    }
+
+    /// Whether `tracked` has something for the column to show at `at`.
+    fn filled_by(self, tracked: &Tracked, at: Timestamp) -> bool {
+        match self {
+            Self::Issue | Self::Status | Self::Assignee | Self::Recorded | Self::Comment => true,
+            Self::Parent => tracked.issue.parent.is_some(),
+            Self::Run => !matches!(tracked.runs, Runs::NotRead),
+            Self::Published => {
+                !matches!(Published::of(&tracked.issue, at), Published::None)
+                    || !matches!(Planned::of(&tracked.issue), Planned::None)
+            }
+        }
+    }
+
+    fn cell(
+        self,
+        tracked: &Tracked,
+        work: &WorkInFlight,
+        time: &impl Fn(Timestamp) -> String,
+    ) -> String {
+        match self {
+            Self::Issue => issue_cell(&tracked.issue),
+            Self::Parent => parent_cell(tracked, work),
+            Self::Status => status_cell(tracked, work),
+            Self::Assignee => assignee_cell(tracked),
+            Self::Recorded => recorded_cell(tracked, time),
+            Self::Comment => comment_cell(tracked),
+            Self::Run => runs_cell(tracked, time),
+            Self::Published => published_cell(tracked, work.at, time),
+        }
+    }
+}
+
+/// `at` in `zone`, to the minute; the zone's offset is said once, at the top.
+fn local(at: Timestamp, zone: &TimeZone) -> String {
+    at.to_zoned_datetime(zone.clone())
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// The digest the marker at the end of `content` records, when it ends with one.
+fn digest_in(content: &str) -> Option<&str> {
+    let lines: Vec<&str> = content.trim_end().lines().collect();
+    let last = marker::find(&lines, KIND).pop()?;
+    (last.closed && last.opening + 3 == lines.len())
+        .then(|| marker::field(last.fields, "digest"))
+        .flatten()
+}
+
+/// A table of `entries` under `heading`, or nothing when there are none.
+fn table<T>(
+    body: &mut String,
+    heading: &str,
+    columns: &[&str],
+    entries: &[Listed<'_, T>],
+    row: impl Fn(&Listed<'_, T>) -> Vec<String>,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let _ = writeln!(body, "\n{heading}\n");
+    rows(body, columns, entries, row);
+}
+
+/// A table of `entries`, up to [`SHOWN`] rows, and how many more there are.
+fn rows<T>(body: &mut String, columns: &[&str], entries: &[T], row: impl Fn(&T) -> Vec<String>) {
+    let _ = writeln!(body, "| {} |", columns.join(" | "));
+    let _ = writeln!(body, "|{}", " --- |".repeat(columns.len()));
+    for entry in entries.iter().take(SHOWN) {
+        let _ = writeln!(body, "| {} |", row(entry).join(" | "));
+    }
+    if entries.len() > SHOWN {
+        let _ = writeln!(body, "\n외 {}건", entries.len() - SHOWN);
+    }
+}
+
+/// `text` as it stands in a table cell.
+fn cell(text: &str) -> String {
+    text.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+fn issue_cell(issue: &Issue) -> String {
+    format!(
+        "[{}](mention://issue/{}) {}",
+        issue.key,
+        issue.id,
+        cell(&issue.title)
+    )
+}
+
+/// A blocker by its key, with its title only when it is one of the issues gathered: one gathered
+/// from elsewhere may sit in a project that not everyone reading can see, and Multica does not
+/// say whether it does.
+fn blocker_cell(blocker: &Blocker, gathered: bool) -> String {
+    let mut text = format!("[{}](mention://issue/{})", blocker.key, blocker.issue);
+    if gathered {
+        let _ = write!(text, " {}", cell(&blocker.title));
+    } else {
+        text.push_str(" (여기 모으지 않은 이슈)");
+    }
+    if blocker.by_stage {
+        text.push_str(" (앞 단계)");
+    }
+    text
+}
+
+fn group_cell(grouping: &Grouping) -> String {
+    match grouping {
+        Grouping::Project(project) => cell(&project.title),
+        Grouping::Unlisted(id) => format!("목록에 없는 프로젝트 `{id}`"),
+        Grouping::NoProject => "프로젝트 없음".to_owned(),
+    }
+}
+
+fn assignee_cell(tracked: &Tracked) -> String {
+    tracked
+        .assignee
+        .as_deref()
+        .map_or_else(|| "없음".to_owned(), cell)
+}
+
+/// What the issue published at `at`: its checkout's scopes while the snapshot holds, or when it
+/// expired, and the scopes it plans. Until when a holding snapshot holds is left out, since a doc
+/// rewritten at each renewal would pile up revisions.
+fn published_cell(tracked: &Tracked, at: Timestamp, time: &impl Fn(Timestamp) -> String) -> String {
+    let planned = match Planned::of(&tracked.issue) {
+        Planned::None => String::new(),
+        Planned::Unreadable(_) => "예정: 읽을 수 없음".to_owned(),
+        Planned::Declared(planned) => format!("예정: {}", first_scopes(planned.scopes.keys())),
+    };
+    let snapshot = snapshot_text(tracked, at, time);
+    match (snapshot.is_empty(), planned.is_empty()) {
+        (false, false) => format!("{snapshot}<br>{planned}"),
+        (true, _) => planned,
+        (false, true) => snapshot,
+    }
+}
+
+/// The first scopes of `scopes`, with how many more there are.
+fn first_scopes<'a>(scopes: impl ExactSizeIterator<Item = &'a snapshot::Scope>) -> String {
+    let more = scopes.len().saturating_sub(PUBLISHED_SCOPES);
+    let shown: Vec<String> = scopes
+        .take(PUBLISHED_SCOPES)
+        .map(|scope| format!("`{}`", cell(scope.as_str())))
+        .collect();
+    if more > 0 {
+        format!("{} 외 {more}", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
+}
+
+/// What the issue's checkout published at `at`: its scopes while the snapshot holds, with the
+/// agent sessions that published them while their publish holds, or when it expired.
+fn snapshot_text(tracked: &Tracked, at: Timestamp, time: &impl Fn(Timestamp) -> String) -> String {
+    let snapshot = match Published::of(&tracked.issue, at) {
+        Published::None => return String::new(),
+        Published::Unreadable(_) => return "읽을 수 없음".to_owned(),
+        Published::Stale(snapshot) => return format!("만료: {}", time(snapshot.valid_until)),
+        Published::Current(snapshot) => snapshot,
+    };
+    let mut text = if snapshot.scopes_from == ScopesFrom::NoCommand {
+        "게시 중: 범위 명령 없음".to_owned()
+    } else if snapshot.scopes.is_empty() {
+        "게시 중".to_owned()
+    } else {
+        format!("게시 중: {}", first_scopes(snapshot.scopes.keys()))
+    };
+    if let Some(sessions) = snapshot.sessions_at(at) {
+        let _ = write!(text, "<br>세션: {sessions}");
+    }
+    text
+}
+
+/// The issue's status, and, for a roadmap item's issue in a started status, that no sub-issue of it
+/// is under way ([`WorkInFlight::no_sub_issue_under_way`]).
+fn status_cell(tracked: &Tracked, work: &WorkInFlight) -> String {
+    let status = format!("`{}`", tracked.issue.status);
+    if work.no_sub_issue_under_way(tracked) {
+        format!("{status}<br>진행 중인 하위 이슈 없음")
+    } else {
+        status
+    }
+}
+
+fn recorded_cell(tracked: &Tracked, time: &impl Fn(Timestamp) -> String) -> String {
+    match &tracked.recorded {
+        Recorded::NotRead => "읽지 않음".to_owned(),
+        Recorded::Unreadable => "읽을 수 없음".to_owned(),
+        Recorded::Nothing => "없음".to_owned(),
+        Recorded::At(latest) => time(latest.at),
+    }
+}
+
+/// The line the issue's latest comment opens with, cut to [`COMMENT_SHOWN`] characters.
+fn comment_cell(tracked: &Tracked) -> String {
+    match &tracked.recorded {
+        Recorded::NotRead => "읽지 않음".to_owned(),
+        Recorded::Unreadable => "읽을 수 없음".to_owned(),
+        Recorded::Nothing => "없음".to_owned(),
+        Recorded::At(latest) => {
+            let Some(line) = &latest.comment else {
+                return "없음".to_owned();
+            };
+            let mut shown: String = line.chars().take(COMMENT_SHOWN).collect();
+            if line.chars().count() > COMMENT_SHOWN {
+                shown.push('…');
+            }
+            cell(&shown)
+        }
+    }
+}
+
+/// The issue's parent, with its title only when it is one of the issues gathered, as a blocker is
+/// shown.
+fn parent_cell(tracked: &Tracked, work: &WorkInFlight) -> String {
+    match &tracked.issue.parent {
+        None => String::new(),
+        Some(parent) => work.gathered(parent).map_or_else(
+            || format!("[여기 모으지 않은 이슈](mention://issue/{parent})"),
+            |gathered| issue_cell(&gathered.issue),
+        ),
+    }
+}
+
+fn runs_cell(tracked: &Tracked, time: &impl Fn(Timestamp) -> String) -> String {
+    match &tracked.runs {
+        Runs::NotRead => String::new(),
+        Runs::Unreadable => "읽을 수 없음".to_owned(),
+        Runs::Read { running: true, .. } => "도는 중".to_owned(),
+        Runs::Read {
+            running: false,
+            latest: None,
+        } => "없음".to_owned(),
+        Runs::Read {
+            running: false,
+            latest: Some(run),
+        } => run_cell(run, time),
+    }
+}
+
+fn run_cell(run: &IssueRun, time: &impl Fn(Timestamp) -> String) -> String {
+    let state = match &run.state {
+        RunState::InFlight(status) => format!("`{status}`"),
+        RunState::Completed => "끝남".to_owned(),
+        RunState::Failed => "실패".to_owned(),
+        RunState::Cancelled => "취소".to_owned(),
+    };
+    let mut text = format!(
+        "{state} ({})",
+        time(run.completed_at.unwrap_or(run.created_at))
+    );
+    if let Some(failure) = &run.failure {
+        let _ = write!(text, ": {}", cell(failure));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::super::tests::{fake_multica, issue, write as write_json};
+    use super::*;
+    use crate::agent_cli::tests::CLAUDE_ID;
+
+    fn app(multica: &Multica) -> Projects {
+        Projects::named(multica, &["p-app".to_owned()]).unwrap()
+    }
+
+    /// A timeline whose one comment, posted at 10:00, opens with `line`.
+    fn commented(line: &str) -> serde_json::Value {
+        json!([
+            {"type": "comment", "id": "comment-1", "actor_type": "member", "actor_id": "kim",
+             "created_at": "2026-12-03T10:00:00Z", "updated_at": "2026-12-03T10:00:00Z",
+             "content": format!("{line}\n\n본문")},
+        ])
+    }
+
+    /// Answers `doc get` with what the last write left in `doc.md`, at `revision`.
+    fn keep_doc(root: &Path, revision: u64) {
+        let content = fs::read_to_string(root.join("doc.md")).unwrap();
+        write_json(
+            root,
+            "doc.json",
+            &json!({"id": "doc-1", "title": TITLE, "revision": revision, "content": content}),
+        );
+    }
+
+    #[test]
+    fn a_doc_is_written_when_what_it_says_changed_and_never_over_a_doc_coflight_did_not_write() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let zone = TimeZone::UTC;
+        let mut started = issue(1, Some("p-app"), "in_progress", 5);
+        started["title"] = "Sign | in".into();
+        started["metadata"] = json!({"coflight.branch": "plan/sign-in"});
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [&started], "has_more": false}),
+        );
+        write_json(
+            root,
+            "timeline-issue-1.json",
+            &commented("`plan/sign-in`에서 작업을 진행합니다."),
+        );
+
+        let created = write(&multica, app(&multica), &Target::New, &zone).unwrap();
+        assert_eq!(created, Written::Created(DocId::from("doc-1")));
+        let content = fs::read_to_string(root.join("doc.md")).unwrap();
+        assert!(
+            content.starts_with("# 진행 중인 작업\n\n- 모은 때: 2026-")
+                && content.contains("- 사람이 정할 일 0건. 진행 중인 이슈 1건, 시작 전 이슈 0건입니다.\n- 모은 사람: Kim.")
+                && content.contains("| 이슈 | 상태 | 담당 | 마지막 기록 | 최근 댓글 |\n")
+                && content.contains("| [APP-1](mention://issue/issue-1) Sign \\| in | `in_progress` | 없음 | 2026-12-03 10:00 | `plan/sign-in`에서 작업을 진행합니다. |\n"),
+            "{content}"
+        );
+        let marker = content.lines().rev().nth(1).unwrap();
+        assert!(
+            marker.starts_with("work-in-flight version=0 digest="),
+            "{content}"
+        );
+
+        keep_doc(root, 3);
+        let doc = Target::Existing(DocId::from("doc-1"));
+        // A snapshot's renewal moves only `last_activity_at`.
+        started["last_activity_at"] = "2026-12-03T10:45:00Z".into();
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [&started], "has_more": false}),
+        );
+        assert_eq!(
+            write(&multica, app(&multica), &doc, &zone).unwrap(),
+            Written::Unchanged(DocId::from("doc-1"))
+        );
+        assert!(!root.join("update-args").exists());
+
+        write_json(
+            root,
+            "timeline-issue-1.json",
+            &commented("1차 review 단계입니다."),
+        );
+        assert_eq!(
+            write(&multica, app(&multica), &doc, &zone).unwrap(),
+            Written::Updated(DocId::from("doc-1"))
+        );
+        let update = fs::read_to_string(root.join("update-args")).unwrap();
+        assert!(
+            update.starts_with("doc\nupdate\ndoc-1\n--base-revision\n3\n"),
+            "{update}"
+        );
+        assert!(
+            fs::read_to_string(root.join("doc.md"))
+                .unwrap()
+                .contains("| 1차 review 단계입니다. |")
+        );
+
+        write_json(
+            root,
+            "doc.json",
+            &json!({"id": "doc-1", "title": TITLE, "revision": 4, "content": "# 진행 중인 작업\n\n사람이 쓴 메모\n"}),
+        );
+        assert!(matches!(
+            write(&multica, app(&multica), &doc, &zone),
+            Err(DocError::NotWritten(id)) if id == DocId::from("doc-1")
+        ));
+    }
+
+    #[test]
+    fn an_issue_gathered_from_elsewhere_shows_no_title_and_what_was_not_read_is_counted() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let mut waiting = issue(1, Some("p-app"), "todo", 5);
+        waiting["blocked_by"] = json!([
+            {"id": "issue-9", "identifier": "APP-9", "title": "Secret plan", "closed": false, "via": "manual"},
+            {"id": "issue-2", "identifier": "APP-2", "title": "Work 2", "closed": false, "via": "manual"},
+        ]);
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [waiting, issue(2, Some("p-app"), "in_progress", 4)], "has_more": false}),
+        );
+        fs::write(root.join("timeline-issue-2.json"), "not JSON").unwrap();
+
+        let work = super::super::gather(&multica, app(&multica)).unwrap();
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = render(&work, &viewer, &TimeZone::UTC);
+
+        assert!(
+            shown.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | [APP-9](mention://issue/issue-9) (여기 모으지 않은 이슈)<br>[APP-2](mention://issue/issue-2) Work 2 |")
+                && !shown.contains("Secret plan")
+                && shown.contains("- 이슈 1건은 타임라인이나 실행을 읽지 못했습니다.")
+                && shown.contains("| 읽을 수 없음 |"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_doc_names_the_first_scopes_and_the_sessions_a_holding_snapshot_published_and_puts_an_expired_one_apart()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let snapshot = |valid_until: &str, scopes: &[&str], sessions_until: &str| {
+            let scopes: serde_json::Map<String, serde_json::Value> = scopes
+                .iter()
+                .map(|scope| ((*scope).to_owned(), json!("2026-12-03T09:00:00Z")))
+                .collect();
+            json!({"coflight.snapshot": json!({
+                "checkout": "c1", "published_at": "2026-12-03T10:00:00Z", "valid_until": valid_until,
+                "base": "a".repeat(40), "scopes": scopes,
+                "published_in": {
+                    "sessions": {"claude_code": {"id": CLAUDE_ID}, "codex": "unnamed"},
+                    "valid_until": sessions_until,
+                },
+            }).to_string()})
+        };
+        let mut holding = issue(1, Some("p-app"), "in_progress", 5);
+        holding["metadata"] = snapshot(
+            "2999-01-01T00:00:00Z",
+            &["api:a", "api:b", "api:c", "api:d"],
+            "2999-01-01T00:00:00Z",
+        );
+        let mut expired = issue(2, Some("p-app"), "in_progress", 4);
+        expired["metadata"] = snapshot("2026-01-01T00:00:00Z", &["api:a"], "2026-01-01T00:00:00Z");
+        let mut left_by_its_sessions = issue(5, Some("p-app"), "in_progress", 1);
+        left_by_its_sessions["metadata"] =
+            snapshot("2999-01-01T00:00:00Z", &["api:e"], "2026-01-01T00:00:00Z");
+        let planned = json!({"scopes": {"unit:y": "2026-12-03T08:00:00Z"}}).to_string();
+        expired["metadata"]["coflight.planned_scopes"] = json!(planned);
+        let mut planning = issue(4, Some("p-app"), "in_progress", 2);
+        planning["metadata"] = json!({"coflight.planned_scopes": planned});
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [holding, expired, issue(3, Some("p-app"), "in_progress", 3), planning, left_by_its_sessions], "has_more": false}),
+        );
+
+        let work = super::super::gather(&multica, app(&multica)).unwrap();
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = render(&work, &viewer, &TimeZone::UTC);
+
+        assert!(
+            shown.contains(
+                "| 게시 중: `api:a`, `api:b`, `api:c` 외 1<br>세션: Claude Code `1a5b3c47`, Codex |\n| [APP-3]"
+            )
+                && shown.contains("아래 1건은 게시가 만료되었습니다.")
+                && shown.ends_with("| [APP-2](mention://issue/issue-2) Work 2 | `in_progress` | 없음 | 없음 | 없음 | 만료: 2026-01-01 00:00<br>예정: `unit:y` |\n")
+                && shown.contains("| [APP-3](mention://issue/issue-3) Work 3 | `in_progress` | 없음 | 없음 | 없음 |  |\n")
+                && shown.contains("| 예정: `unit:y` |\n")
+                && shown.contains("| 게시 중: `api:e` |\n"),
+            "{shown}"
+        );
+    }
+
+    /// How many issue rows `text` holds.
+    fn rows_in(text: &str) -> usize {
+        text.lines()
+            .filter(|line| line.starts_with("| [APP-"))
+            .count()
+    }
+
+    /// The text under `heading` in `doc`, up to the next heading.
+    fn section<'a>(doc: &'a str, heading: &str) -> &'a str {
+        let start = doc
+            .find(heading)
+            .unwrap_or_else(|| panic!("{heading} in {doc}"));
+        let rest = &doc[start + heading.len()..];
+        rest.find("\n#").map_or(rest, |end| &rest[..end])
+    }
+
+    #[test]
+    fn a_doc_puts_what_waits_on_a_person_first_and_only_counts_the_work_not_started() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let since = "2026-12-03T09:00:00Z";
+        let planned =
+            json!({"coflight.planned_scopes": json!({"scopes": {"api:a": since}}).to_string()});
+        let mut on_hold = issue(1, Some("p-app"), "blocked", 9);
+        on_hold["blocked_by"] = json!([]);
+        let mut waiting = issue(8, Some("p-app"), "blocked", 8);
+        waiting["blocked_by"] = json!([
+            {"id": "issue-1", "identifier": "APP-1", "title": "Work 1", "closed": false, "via": "manual"},
+        ]);
+        let mut departed = issue(2, Some("p-app"), "todo", 7);
+        departed["metadata"] = json!({"coflight.roadmap_left": since});
+        let mut closing = issue(3, Some("p-app"), "todo", 6);
+        closing["metadata"] = json!({"coflight.roadmap_left": since});
+        let mut sub_issue = issue(4, Some("p-app"), "in_progress", 5);
+        sub_issue["parent_issue_id"] = "issue-3".into();
+        let mut publishing = issue(5, Some("p-app"), "in_progress", 4);
+        publishing["metadata"] = json!({
+            "coflight.branch": "feature/a",
+            "coflight.snapshot": json!({
+                "checkout": "c1", "published_at": since, "valid_until": "2999-01-01T00:00:00Z",
+                "base": "a".repeat(40), "scopes": {"api:a": since},
+            }).to_string(),
+        });
+        let mut first_plan = issue(6, Some("p-app"), "todo", 3);
+        first_plan["metadata"] = planned.clone();
+        let mut second_plan = issue(7, Some("p-app"), "todo", 2);
+        second_plan["metadata"] = planned;
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [on_hold, waiting, departed, closing, sub_issue, publishing, first_plan, second_plan], "has_more": false}),
+        );
+        write_json(
+            root,
+            "timeline-issue-1.json",
+            &json!([
+                {"type": "comment", "id": "comment-1", "actor_type": "member", "actor_id": "kim",
+                 "created_at": "2026-12-03T10:00:00Z", "updated_at": "2026-12-03T10:00:00Z",
+                 "content": "/note 결제 팀의 답을 기다립니다.\n\n본문"},
+                {"type": "activity", "id": "move-1", "actor_type": "member", "actor_id": "kim",
+                 "actor_name": "KIM", "action": "status_changed", "created_at": "2026-12-03T10:01:30Z",
+                 "details": {"from": "in_progress", "to": "blocked"}},
+                {"type": "comment", "id": "notice-1", "actor_type": "member", "actor_id": "lee",
+                 "created_at": "2026-12-03T10:02:00Z", "updated_at": "2026-12-03T10:02:00Z",
+                 "content": format!("/note APP-9의 작업이 이 이슈와 같은 범위 1개를 냅니다.\n\n{}",
+                     marker::block("scope-notice", "version=0 issue=issue-9 state=live"))},
+                {"type": "comment", "id": "reply-1", "parent_id": "notice-1", "actor_type": "member",
+                 "actor_id": "lee", "created_at": "2026-12-03T10:03:00Z", "updated_at": "2026-12-03T10:03:00Z",
+                 "content": "/note APP-9의 작업과 같은 범위를 낸다는 알림을 거둡니다."},
+            ]),
+        );
+
+        let work = super::super::gather(&multica, app(&multica)).unwrap();
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = render(&work, &viewer, &TimeZone::UTC);
+
+        assert!(
+            shown.contains("- 사람이 정할 일 4건. 진행 중인 이슈 4건, 시작 전 이슈 4건입니다.")
+                && shown.find("## 사람이 정할 일") < shown.find("## 다른 이슈를 기다리는 이슈"),
+            "{shown}"
+        );
+        let on_hold = section(&shown, "### 차단 이슈 없이 기다리는 이슈");
+        assert!(
+            on_hold.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | 없음 | 2026-12-03 10:03 | 결제 팀의 답을 기다립니다. |")
+                && !on_hold.contains("APP-8"),
+            "{shown}"
+        );
+        let departed = section(&shown, "### 로드맵에서 빠져 사람이 닫을 항목");
+        assert!(
+            departed.contains("| [APP-2](mention://issue/issue-2) Work 2 | App |")
+                && !departed.contains("APP-3"),
+            "{shown}"
+        );
+        let sharing = section(&shown, "### 같은 범위를 내는 이슈");
+        assert!(
+            sharing.contains("| [APP-5](mention://issue/issue-5) Work 5 | App | [APP-6](mention://issue/issue-6) Work 6 | `api:a` |")
+                && sharing.contains("| [APP-5](mention://issue/issue-5) Work 5 | App | [APP-7](mention://issue/issue-7) Work 7 | `api:a` |")
+                && rows_in(sharing) == 2,
+            "{shown}"
+        );
+        let app = section(&shown, "### App\n");
+        assert!(
+            app.contains("시작 전 이슈 4건은 표에 넣지 않았습니다.")
+                && app.contains("| [APP-4](mention://issue/issue-4) Work 4 | [APP-3](mention://issue/issue-3) Work 3 | `in_progress` |")
+                && !app.contains("`todo`")
+                && rows_in(app) == 4,
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_doc_tells_a_started_item_issue_with_no_sub_issue_under_way_from_one_with_some() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let item = |number: u32, status: &str, key: &str| {
+            let mut item = issue(number, Some("p-app"), status, 10 - number);
+            item["metadata"] = json!({"coflight.roadmap_item": key});
+            item
+        };
+        let under = |number: u32, status: &str, parent: &str| {
+            let mut sub_issue = issue(number, Some("p-app"), status, 10 - number);
+            sub_issue["parent_issue_id"] = parent.into();
+            sub_issue
+        };
+        let idle = item(1, "in_progress", "sign-in");
+        let going = item(2, "in_progress", "billing");
+        let going_under = under(3, "blocked", "issue-2");
+        let waiting = item(4, "in_progress", "search");
+        let waiting_under = under(5, "todo", "issue-4");
+        let mut branched = item(6, "todo", "export");
+        branched["metadata"]["coflight.branch"] = "coflight/APP-6".into();
+        let plain = issue(7, Some("p-app"), "in_progress", 3);
+        // An item issue that records a branch is the work itself.
+        let mut worked = item(8, "in_progress", "reports");
+        worked["metadata"]["coflight.branch"] = "coflight/APP-8".into();
+        // A sub-issue not moved yet whose branch is recorded is under way all the same.
+        let started = item(9, "in_progress", "audit");
+        let mut started_under = under(10, "todo", "issue-9");
+        started_under["metadata"] = json!({"coflight.branch": "coflight/APP-10"});
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [idle, going, going_under, waiting, waiting_under, branched, plain, worked, started, started_under], "has_more": false}),
+        );
+
+        let work = super::super::gather(&multica, app(&multica)).unwrap();
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = render(&work, &viewer, &TimeZone::UTC);
+
+        let app = section(&shown, "### App\n");
+        let row = |number: u32, status: &str| {
+            format!(
+                "| [APP-{number}](mention://issue/issue-{number}) Work {number} |  | {status} |"
+            )
+        };
+        assert!(
+            app.contains(&row(1, "`in_progress`<br>진행 중인 하위 이슈 없음"))
+                && app.contains(&row(2, "`in_progress`"))
+                && app.contains(&row(4, "`in_progress`<br>진행 중인 하위 이슈 없음"))
+                && app.contains(&row(6, "`todo`"))
+                && app.contains(&row(7, "`in_progress`"))
+                && app.contains(&row(8, "`in_progress`"))
+                && app.contains(&row(9, "`in_progress`"))
+                && app.matches("진행 중인 하위 이슈 없음").count() == 2,
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_doc_shows_no_project_only_some_of_the_workspace_can_see_and_gathers_nothing_then() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        write_json(
+            root,
+            "projects.json",
+            &json!([
+                {"id": "p-app", "title": "App", "visibility": "workspace"},
+                {"id": "p-secret", "title": "Secret", "visibility": "private"},
+            ]),
+        );
+        let zone = TimeZone::UTC;
+
+        assert!(matches!(
+            write(&multica, Projects::All, &Target::New, &zone),
+            Err(DocError::WholeWorkspace)
+        ));
+        let projects =
+            Projects::named(&multica, &["p-app".to_owned(), "p-secret".to_owned()]).unwrap();
+        assert!(matches!(
+            write(&multica, projects, &Target::New, &zone),
+            Err(DocError::NotShared(title)) if title == "Secret"
+        ));
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls, "project list\n");
+    }
+}
