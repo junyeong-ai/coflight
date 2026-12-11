@@ -5,11 +5,11 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write as _};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use coflight_contract::{
     PublishReport, PublishedScopes, RepoContract, ScopePrefix, ScopesCommand, Skip,
@@ -33,6 +33,8 @@ use crate::planned_scopes::{self, DeclareError, Declared, Planned};
 use crate::scope_notice::{self, NoticeError, Notices};
 use crate::snapshot::{self, Oversized, Published, Scope, ScopesFrom, Snapshot};
 use crate::timeout::Failed;
+
+pub(crate) mod hook;
 
 /// What a publish is asked to do.
 #[derive(Debug, Clone)]
@@ -141,13 +143,14 @@ impl Outcome {
         }
     }
 
-    /// How many scope notices it could not bring up to date, which the next publish tries again.
-    pub(crate) fn failed_notices(&self) -> usize {
+    /// The scope notices it could not bring up to date, which the next publish tries again, with
+    /// why.
+    pub(crate) fn failed_notices(&self) -> &[(IssueKey, NoticeError)] {
         match self {
             Self::Cleared { notices, .. }
             | Self::Unchanged { notices, .. }
-            | Self::Published { notices, .. } => notices.failed.len(),
-            Self::Nothing(_) | Self::Planned { .. } => 0,
+            | Self::Published { notices, .. } => &notices.failed,
+            Self::Nothing(_) | Self::Planned { .. } => &[],
         }
     }
 }
@@ -193,6 +196,8 @@ pub(crate) enum PublishError {
     Base(#[from] BaseError),
     #[error("cannot hold this worktree to publish: {0}")]
     Hold(io::Error),
+    #[error("another publish or work call in this worktree was still under way at the deadline")]
+    Busy,
     #[error(transparent)]
     Scopes(#[from] ScopesUnread),
     #[error(transparent)]
@@ -247,6 +252,8 @@ pub(crate) enum ScopesUnread {
     Failed { failed: Failed, output: String },
     #[error("the scopes command printed {0}")]
     Invalid(String),
+    #[error("the scopes command was still running at the deadline its caller set and was stopped")]
+    PastDeadline,
     /// It printed scopes that begin with none of the prefixes the contract at the base commit
     /// declares.
     #[error("{}", outside(scopes, prefixes))]
@@ -266,7 +273,9 @@ fn outside(scopes: &[Scope], prefixes: &[ScopePrefix]) -> String {
 }
 
 /// Publishes the work of the checkout `git` as `publishing` asks, at `now`, from where `ran_in`
-/// says, and only while it is on `expected_branch` when that names one.
+/// says, and only while it is on `expected_branch` when that names one. Work on a detached HEAD has
+/// no issue to go to, so it is told before Multica is read or the scopes command runs: a rebase's
+/// hooks publish each commit it replays on a detached HEAD, and cost nothing there.
 pub(crate) fn publish(
     git: &Git,
     multica: &Multica,
@@ -275,6 +284,9 @@ pub(crate) fn publish(
     ran_in: RanIn,
     now: Timestamp,
 ) -> Result<Outcome, PublishError> {
+    if matches!(publishing, Publishing::Work { .. }) && git.current_branch()?.is_none() {
+        return Ok(Outcome::Nothing(Nothing::Detached));
+    }
     publish_worktree(
         git,
         &mut Reads::new(multica, git, ran_in)?,
@@ -319,7 +331,7 @@ impl WorktreeOutcomes {
             .filter(|(_, outcome)| {
                 outcome
                     .as_ref()
-                    .map_or(true, |outcome| outcome.failed_notices() > 0)
+                    .map_or(true, |outcome| !outcome.failed_notices().is_empty())
             })
             .count()
     }
@@ -777,8 +789,9 @@ fn observe(git: &Git, base: &Base, key: &IssueKey, branch: &str) -> Result<Obser
 /// Holds this worktree for one publish or work call, waiting while another holds it rather than
 /// writing nothing: a caller such as a landing script takes a call that ends for its request, and
 /// the other call may be a git hook's publish that does not do what this one was asked. The wait
-/// ends with that call, which the time limits of the commands it runs bound, and the lock goes
-/// with the process, so a call that dies holds nothing.
+/// ends with that call, which the time limits of the commands it runs bound, or at the checkout's
+/// deadline ([`Git::deadline`]) when it has one. The lock goes with the process, so a call that
+/// dies holds nothing.
 pub(crate) fn hold(git: &Git) -> Result<File, PublishError> {
     let path = git.git_dir()?.join("coflight-publish.lock");
     let file = OpenOptions::new()
@@ -787,9 +800,25 @@ pub(crate) fn hold(git: &Git) -> Result<File, PublishError> {
         .write(true)
         .open(&path)
         .map_err(PublishError::Hold)?;
-    file.lock().map_err(PublishError::Hold)?;
+    match git.deadline() {
+        None => file.lock().map_err(PublishError::Hold)?,
+        Some(deadline) => loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(LOCK_POLL);
+                }
+                Err(TryLockError::WouldBlock) => return Err(PublishError::Busy),
+                Err(TryLockError::Error(cause)) => return Err(PublishError::Hold(cause)),
+            }
+        },
+    }
     Ok(file)
 }
+
+/// How often a publish with a deadline looks again for the worktree's other publish or work call
+/// to end.
+const LOCK_POLL: Duration = Duration::from_millis(50);
 
 /// The issue `key` names, which records `branch` in the repository, or no branch yet and may record
 /// `branch`, which a publish that writes records for it. The checkout stays where it is.
@@ -834,7 +863,8 @@ struct ScopedWork<'a> {
 }
 
 /// The scopes `command` names for the work `work` describes since `base`, given the changed
-/// `paths`, one to a line.
+/// `paths`, one to a line, stopping the command at its timeout or at the checkout's deadline
+/// ([`Git::deadline`]) when that comes first.
 fn scopes_of(
     git: &Git,
     command: &ScopesCommand,
@@ -857,7 +887,16 @@ fn scopes_of(
     });
     let limit =
         Duration::try_from(command.timeout.duration()).expect("a timeout is a positive duration");
-    match output_within(&mut run, Some(input.as_bytes()), limit).map_err(ScopesUnread::Spawn)? {
+    let left = git
+        .deadline()
+        .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+        .filter(|left| *left < limit);
+    if left.is_some_and(|left| left.is_zero()) {
+        return Err(ScopesUnread::PastDeadline);
+    }
+    let bound = left.unwrap_or(limit);
+    match output_within(&mut run, Some(input.as_bytes()), bound).map_err(ScopesUnread::Spawn)? {
+        Captured::TimedOut if left.is_some() => Err(ScopesUnread::PastDeadline),
         Captured::TimedOut => Err(ScopesUnread::Failed {
             failed: Failed::TimedOut(command.timeout),
             output: String::new(),
@@ -1019,8 +1058,9 @@ impl fmt::Display for InZone<'_, WorktreeOutcomes> {
     }
 }
 
+/// The checkout and the fake `multica` the tests of publishing share.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -1098,7 +1138,7 @@ esac
 "#;
 
     /// The scopes command of the contract: `area:<directory>` for each path under `src/`.
-    const CONTRACT: &str = "version = 0\n[scopes]\nrun = \"sed -n 's|^src/\\\\([a-z]*\\\\)/.*|area:\\\\1|p' | sort -u\"\n";
+    pub(crate) const CONTRACT: &str = "version = 0\n[scopes]\nrun = \"sed -n 's|^src/\\\\([a-z]*\\\\)/.*|area:\\\\1|p' | sort -u\"\n";
 
     fn git(dir: &Path, args: &[&str]) {
         let output = Command::new("git")
@@ -1111,7 +1151,7 @@ esac
 
     /// A checkout on `coflight/APP-12`, which APP-12 records in its repository, cloned from a
     /// remote whose `main` holds `contract`, and the fake `multica` beside it.
-    fn checkout(root: &Path, contract: &str) -> (PathBuf, Git, Multica) {
+    pub(crate) fn checkout(root: &Path, contract: &str) -> (PathBuf, Git, Multica) {
         git(
             root,
             &[
@@ -1155,7 +1195,7 @@ esac
         (work, checkout, Multica::new(multica))
     }
 
-    fn at(minutes: i64) -> Timestamp {
+    pub(crate) fn at(minutes: i64) -> Timestamp {
         "2026-12-04T10:00:00Z".parse::<Timestamp>().unwrap()
             + jiff::SignedDuration::from_mins(minutes)
     }
@@ -1170,12 +1210,12 @@ esac
         }
     }
 
-    fn published(root: &Path) -> Snapshot {
+    pub(crate) fn published(root: &Path) -> Snapshot {
         serde_json::from_str(&fs::read_to_string(root.join("meta-coflight.snapshot")).unwrap())
             .unwrap()
     }
 
-    fn writes(root: &Path) -> String {
+    pub(crate) fn writes(root: &Path) -> String {
         fs::read_to_string(root.join("writes")).unwrap_or_default()
     }
 
@@ -1954,7 +1994,7 @@ esac
 
         let failed = publish(&checkout, &multica, &work(), None, RanIn::Run, at(0)).unwrap();
         assert!(matches!(failed, Outcome::Published { .. }));
-        assert_eq!(failed.failed_notices(), 1);
+        assert_eq!(failed.failed_notices().len(), 1);
         assert_eq!(writes(root.path()), "set coflight.snapshot\n");
         let intent = published(root.path());
         assert_eq!(

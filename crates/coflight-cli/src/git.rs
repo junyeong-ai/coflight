@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -93,12 +93,18 @@ pub(crate) enum GitError {
     Output { command: String, reason: String },
     #[error("`git {command}` ran past {} minutes and was stopped", .limit.as_secs() / 60)]
     TimedOut { command: String, limit: Duration },
+    /// It was still running at the deadline its caller set, and was stopped with everything it
+    /// started, or was not started past it.
+    #[error("`git {command}` was stopped at the deadline its caller set")]
+    PastDeadline { command: String },
 }
 
 /// The repository a session works in, at the root of its checkout.
 #[derive(Debug)]
 pub(crate) struct Git {
     root: PathBuf,
+    /// When every call must have ended, if [`Git::with_deadline`] set it.
+    deadline: Option<Instant>,
 }
 
 impl Git {
@@ -112,7 +118,24 @@ impl Git {
         let root = text(&args, output)?;
         Ok(Self {
             root: PathBuf::from(root.trim_end_matches('\n')),
+            deadline: None,
         })
+    }
+
+    /// This checkout with every git call ended by `deadline`: one still running then is stopped,
+    /// and none starts after it, so a caller whose time is bounded, such as a git hook's publish,
+    /// ends in its time.
+    pub(crate) fn with_deadline(self, deadline: Instant) -> Self {
+        Self {
+            deadline: Some(deadline),
+            ..self
+        }
+    }
+
+    /// When every call must have ended, if [`Git::with_deadline`] set it, for what the caller waits
+    /// on in the checkout beside git, such as its locks and the repository's commands.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.deadline
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -412,7 +435,7 @@ impl Git {
     }
 
     fn call(&self, args: &[&str], input: Option<&str>) -> Result<Output, GitError> {
-        call(&self.root, args, input)
+        call_within(&self.root, args, input, None, LIMIT, self.deadline)
     }
 
     fn success(&self, args: &[&str]) -> Result<Output, GitError> {
@@ -426,7 +449,7 @@ impl Git {
 
     /// Runs `git` with `index` as its index in place of the checkout's.
     fn success_in(&self, index: &Path, args: &[&str]) -> Result<Output, GitError> {
-        let output = call_within(&self.root, args, None, Some(index), LIMIT)?;
+        let output = call_within(&self.root, args, None, Some(index), LIMIT, self.deadline)?;
         if output.status.success() {
             Ok(output)
         } else {
@@ -464,25 +487,35 @@ fn remote_ref(branch: &str) -> String {
 
 /// Runs `git` in `dir` within [`LIMIT`], as [`call_within`] does.
 fn call(dir: &Path, args: &[&str], input: Option<&str>) -> Result<Output, GitError> {
-    call_within(dir, args, input, None, LIMIT)
+    call_within(dir, args, input, None, LIMIT, None)
 }
 
-/// Runs `git` in `dir`, stopping it and everything it started once it runs past `limit`. It runs
-/// no hook: what a checkout's hooks do is for the repository's own tooling and its sessions to
-/// start, and in a run they may have been written by an agent whose sandbox Coflight's git calls
-/// are outside of. Its
-/// stdin is `input` or nothing, and its output is captured, so it never writes into what a hook
-/// prints for its agent CLI. It uses `index` in place of the checkout's index when given. It never prompts
-/// for credentials, which would wait on a terminal nobody watches, and takes no optional lock, such
-/// as the index lock `git status` takes to refresh the index, which would fail a commit made in the
-/// checkout at that moment; a command whose own work needs a lock still takes it.
+/// Runs `git` in `dir`, stopping it and everything it started once it runs past `limit`, or past
+/// `deadline` when that comes first. It runs no hook: what a checkout's hooks do is for the
+/// repository's own tooling and its sessions to start, and in a run they may have been written by
+/// an agent whose sandbox Coflight's git calls are outside of. Its stdin is `input` or nothing, and
+/// its output is captured, so it never writes into what a hook prints for its agent CLI. It uses
+/// `index` in place of the checkout's index when given. It never prompts for credentials, which
+/// would wait on a terminal nobody watches, and takes no optional lock, such as the index lock
+/// `git status` takes to refresh the index, which would fail a commit made in the checkout at that
+/// moment; a command whose own work needs a lock still takes it.
 fn call_within(
     dir: &Path,
     args: &[&str],
     input: Option<&str>,
     index: Option<&Path>,
     limit: Duration,
+    deadline: Option<Instant>,
 ) -> Result<Output, GitError> {
+    let left = deadline
+        .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+        .filter(|left| *left < limit);
+    let past_deadline = || GitError::PastDeadline {
+        command: args.join(" "),
+    };
+    if left.is_some_and(|left| left.is_zero()) {
+        return Err(past_deadline());
+    }
     let mut command = Command::new("git");
     command
         .args(["-c", "core.hooksPath=/dev/null"])
@@ -493,7 +526,9 @@ fn call_within(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    match output_within(&mut command, input.map(str::as_bytes), limit).map_err(GitError::Spawn)? {
+    let bound = left.unwrap_or(limit);
+    match output_within(&mut command, input.map(str::as_bytes), bound).map_err(GitError::Spawn)? {
+        Captured::TimedOut if left.is_some() => Err(past_deadline()),
         Captured::TimedOut => Err(GitError::TimedOut {
             command: args.join(" "),
             limit,
@@ -678,21 +713,37 @@ mod tests {
     }
 
     #[test]
-    fn a_git_call_past_its_limit_is_stopped() {
+    fn a_git_call_past_its_limit_or_its_caller_s_deadline_is_stopped() {
         let root = tempfile::tempdir().unwrap();
         git(root.path(), &["init", "--quiet"]);
+        let wait = ["-c", "alias.wait=!sleep 30", "wait"];
         let started = std::time::Instant::now();
         assert!(matches!(
             call_within(
                 root.path(),
-                &["-c", "alias.wait=!sleep 30", "wait"],
+                &wait,
                 None,
                 None,
                 Duration::from_millis(500),
+                None,
             ),
             Err(GitError::TimedOut { .. })
         ));
         assert!(started.elapsed() < Duration::from_secs(10));
+
+        let started = std::time::Instant::now();
+        let bounded = Git::discover(root.path())
+            .unwrap()
+            .with_deadline(started + Duration::from_millis(500));
+        assert!(matches!(
+            bounded.call(&wait, None),
+            Err(GitError::PastDeadline { .. })
+        ));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(matches!(
+            bounded.current_branch(),
+            Err(GitError::PastDeadline { .. })
+        ));
     }
 
     #[test]

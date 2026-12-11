@@ -138,6 +138,13 @@ pub struct PublishArgs {
     /// How to print what was done.
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     format: ReportFormat,
+    /// Publish as a git hook does, from `post-commit`, `post-merge` or `post-rewrite`: the checkout
+    /// the current directory is in, with its calls to Multica and git, its wait for the worktree's
+    /// other publish or work call and the scopes command ending within 15 seconds in all, since git
+    /// waits for the hook. It prints nothing on stdout and always exits with success; on a failure
+    /// it says on stderr, in one line, what failed. A branch no issue records is no failure.
+    #[arg(long, conflicts_with_all = ["all", "clear", "planned", "issue", "format"])]
+    hook: bool,
 }
 
 /// How `coflight publish`, `coflight work` and `coflight validate` print what they did or found.
@@ -159,15 +166,31 @@ pub struct PublishError(Box<dyn Error + Send + Sync>);
 /// Publishes the work of the checkout the current directory is in to the issue its branch
 /// records, as a snapshot in the issue's metadata, as `args` asks, or of every worktree of its
 /// clone with `--all`, and writes to `out` what it did, or why there was nothing to publish, such
-/// as a branch no issue records: a line for each worktree, or the publish report.
+/// as a branch no issue records: a line for each worktree, or the publish report. With `--hook`,
+/// it publishes as [`publish::hook`] says instead, writing nothing to `out`.
 ///
 /// # Errors
 ///
 /// Returns why it could not publish what it was asked to, such as a scopes command that failed,
-/// or what it did when it published but could not bring a scope notice up to date. With `--all`, it returns every worktree's line when one of them failed so, after
+/// or what it did when it published but could not bring a scope notice up to date. With `--hook`
+/// it returns none, and says on stderr what failed. With `--all`, it returns every worktree's line when one of them failed so, after
 /// publishing the others. As JSON, it writes the report first and returns how many worktrees
 /// failed so; it writes none when it could try no worktree.
 pub fn publish(args: &PublishArgs, out: &mut dyn Write) -> Result<(), PublishError> {
+    if args.hook {
+        publish::hook::publish(
+            publish::hook::Called {
+                multica: Multica::from_env(),
+                directory: std::env::current_dir(),
+                expected_branch: args.branch.clone(),
+                deadline: Instant::now() + publish::hook::TIME_TO_PUBLISH,
+                ran_in: RanIn::from_env(),
+                now: jiff::Timestamp::now(),
+            },
+            &mut std::io::stderr().lock(),
+        );
+        return Ok(());
+    }
     let failing = |error: Box<dyn Error + Send + Sync>| PublishError(error);
     let publishing = match &args.planned {
         _ if args.clear => publish::Publishing::Clear {
@@ -205,9 +228,10 @@ pub fn publish(args: &PublishArgs, out: &mut dyn Write) -> Result<(), PublishErr
                     what: &outcome,
                     zone: &zone,
                 };
-                return match outcome.failed_notices() {
-                    0 => writeln!(out, "{said}").map_err(|error| failing(error.into())),
-                    _ => Err(failing(said.to_string().into())),
+                return if outcome.failed_notices().is_empty() {
+                    writeln!(out, "{said}").map_err(|error| failing(error.into()))
+                } else {
+                    Err(failing(said.to_string().into()))
                 };
             }
             publish::WorktreeOutcomes::one(git.root().to_path_buf(), outcome)
@@ -958,6 +982,23 @@ mod tests {
             panic!("not start");
         };
         Ok(start.description)
+    }
+
+    #[test]
+    fn the_publish_hook_s_help_names_how_long_it_may_take() {
+        use clap::CommandFactory as _;
+        #[derive(clap::Parser)]
+        struct Publish {
+            #[command(flatten)]
+            publish: PublishArgs,
+        }
+        let help = Publish::command()
+            .get_arguments()
+            .find(|argument| argument.get_id() == "hook")
+            .and_then(|argument| argument.get_long_help().or_else(|| argument.get_help()))
+            .map_or_default(ToString::to_string);
+        let limit = publish::hook::TIME_TO_PUBLISH.as_secs();
+        assert!(help.contains(&format!("within {limit} seconds")), "{help}");
     }
 
     #[test]
