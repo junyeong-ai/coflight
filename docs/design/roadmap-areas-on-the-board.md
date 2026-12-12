@@ -50,7 +50,7 @@ Decided on 2026-12-12. The session asked four questions, and the person chose th
   never deletes or recolours a label: people may use it, and a name is unique in a workspace.
 - The pass keeps the area's label on each item issue and on its unfinished sub-issues, and takes the
   label of an area the item left off them. `coflight work start --parent` puts the item's area label
-  on the issue it starts. A run outside the roadmap gets none.
+  on the issue it starts. Work under no item gets none.
 - Attaching a label leaves nothing in an issue's timeline, so the labels add no comment or notice.
 
 ### The work-in-flight doc summarises it
@@ -64,8 +64,9 @@ Decided on 2026-12-12. The session asked four questions, and the person chose th
 ### A new issue says whether it is roadmap work
 
 `coflight work start` refuses to create an issue unless it is given `--parent <item>` or
-`--outside-roadmap`. Linking an existing issue, or calling again on a branch an issue records, asks
-for neither.
+`--no-parent`, which states only that the issue goes under no item the board shows, so it fits work
+the roadmap plans no item for and work under a row kept off the board. Linking an existing issue, or
+calling again on a branch an issue records, asks for neither.
 
 ## Not done
 
@@ -74,12 +75,12 @@ for neither.
 | Board column order (`position`) | Where the order is not the order work takes them, showing it states a priority nobody set |
 | A note on the item when a sub-issue lands | The two repositories disagreed; the item already lists its sub-issues, and its closing note gives the reason. Weighed again after a planner has used the board |
 | Items finished this week | Multica gives no finishing time but the timeline, and `updated_at` moves on any write; reading every finished item's timeline on each pass costs too much |
-| An area for a run outside the roadmap | Only its repository knows it, and reading branch names or scopes for it would guess |
+| An area for work under no item | Only its repository knows it, and reading branch names or scopes for it would guess |
 
 ## What the adopting repositories change
 
 - Each roadmap command gives `area` for its items, from one place. One repository moves the area name
   from its titles' prefix into a declaration per area; the other gives its home's board name and
   `"ordered": true`.
-- Each caller of `coflight work start` that creates an issue passes `--parent` or `--outside-roadmap`.
+- Each caller of `coflight work start` that creates an issue passes `--parent` or `--no-parent`.
 - Tests that hold a copy of a schema record the new one with the release.

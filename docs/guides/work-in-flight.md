@@ -42,8 +42,8 @@ It sums up the item issues the roadmap still plans, by the area each records, th
   ordered, the next item (`다음 항목`): the one not started with the lowest place in its area.
 - The items under way or waiting, with how many of their sub-issues are unfinished. Items not started
   are only counted; the board lists them.
-- How many issues that record a branch sit under no item issue: work outside the roadmap, or linked to
-  no item by mistake. One with an issue above it that was not gathered, finished or in a project not
+- How many issues that record a branch sit under no item issue: work the board shows no item for, or
+  linked to no item by mistake. One with an issue above it that was not gathered, finished or in a project not
   gathered, is not counted, and sub-issues in a project not gathered are not seen.
 
 ### Reading the rest

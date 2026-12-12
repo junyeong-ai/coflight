@@ -583,7 +583,7 @@ pub struct WorkArgs {
 enum WorkVerb {
     /// The work is under way: link the branch to an issue, creating it when none records the
     /// branch, and keep it in `in_progress`. An issue it creates goes under the roadmap item
-    /// --parent names or, with --outside-roadmap, under none; a call that would create one with
+    /// --parent names or, with --no-parent, under none; a call that would create one with
     /// neither is refused before it writes anything. When that issue has no assignee, it is
     /// assigned to the member --assignee names, or else to the member `multica` is signed in as,
     /// except in a Multica run; the issue of a roadmap item it goes under is not assigned. Called
@@ -621,17 +621,19 @@ enum WorkVerb {
         assignee: Option<String>,
         /// The roadmap item the work goes under, by its key or one of its refs: the issue is
         /// created as a sub-issue of the item's issue, in its project, and the item's issue moves
-        /// to `in_progress` from a status not started yet. An issue the branch records that is
-        /// under no issue becomes a sub-issue of it; one under another issue or in another
-        /// project, or one an earlier call created on the branch and not under it, is refused.
+        /// to `in_progress` from a status not started yet. The issue carries the label of the
+        /// item's area, when the item records one. An issue the branch records that is under no
+        /// issue becomes a sub-issue of it; one under another issue or in another project, or one
+        /// an earlier call created on the branch and not under it, is refused.
         #[arg(long, value_name = "ITEM", conflicts_with = "issue")]
         parent: Option<String>,
-        /// The work belongs to no roadmap item. Creating an issue needs this or --parent, so that
-        /// work meant for an item is never left outside it for a forgotten --parent. It changes
-        /// nothing on an issue the call does not create; like --parent, it is refused with --issue,
-        /// since the issue named has its place already.
+        /// The work goes under no roadmap item the board shows, such as work the roadmap plans no
+        /// item for or keeps off the board: the issue is created with no parent. Creating an issue
+        /// needs this or --parent, so that work meant for an item is never left outside it for a
+        /// forgotten --parent. It changes nothing on an issue the call does not create; like
+        /// --parent, it is refused with --issue, since the issue named has its place already.
         #[arg(long, conflicts_with_all = ["parent", "issue"])]
-        outside_roadmap: bool,
+        no_parent: bool,
         /// The first line of its comment, for the people following the issue, such as what a
         /// review asked to change.
         #[arg(long, value_name = "LINE", value_parser = one_line)]
@@ -763,7 +765,7 @@ impl WorkArgs {
                 project,
                 assignee,
                 parent,
-                outside_roadmap,
+                no_parent,
                 message,
             } => (
                 work::Verb::Start(work::Start {
@@ -776,8 +778,11 @@ impl WorkArgs {
                         .or_else(|| description.clone()),
                     project: project.clone(),
                     assignee: assignee.clone(),
-                    parent: parent.clone(),
-                    outside_roadmap: *outside_roadmap,
+                    placement: match (parent, no_parent) {
+                        (Some(item), _) => work::Placement::UnderItem(item.clone()),
+                        (None, true) => work::Placement::UnderNoItem,
+                        (None, false) => work::Placement::Unsaid,
+                    },
                 }),
                 message.clone(),
             ),
@@ -1098,15 +1103,26 @@ mod tests {
     }
 
     #[test]
-    fn work_start_takes_outside_roadmap_in_place_of_parent_and_refuses_it_beside_parent_or_issue() {
-        let outside = start(&["start", "--title", "Sign-in", "--outside-roadmap"]).unwrap();
-        assert!(outside.outside_roadmap && outside.parent.is_none());
-        let under = start(&["start", "--title", "Sign-in", "--parent", "sign-in"]).unwrap();
-        assert!(!under.outside_roadmap && under.parent.as_deref() == Some("sign-in"));
-        assert!(!start(&["start"]).unwrap().outside_roadmap);
+    fn work_start_takes_no_parent_in_place_of_parent_and_refuses_it_beside_parent_or_issue() {
+        assert_eq!(
+            start(&["start", "--title", "Sign-in", "--no-parent"])
+                .unwrap()
+                .placement,
+            work::Placement::UnderNoItem
+        );
+        assert_eq!(
+            start(&["start", "--title", "Sign-in", "--parent", "sign-in"])
+                .unwrap()
+                .placement,
+            work::Placement::UnderItem("sign-in".to_owned())
+        );
+        assert_eq!(
+            start(&["start"]).unwrap().placement,
+            work::Placement::Unsaid
+        );
         for refused in [
-            &["start", "--outside-roadmap", "--parent", "sign-in"][..],
-            &["start", "--issue", "APP-12", "--outside-roadmap"],
+            &["start", "--no-parent", "--parent", "sign-in"][..],
+            &["start", "--issue", "APP-12", "--no-parent"],
         ] {
             assert_eq!(
                 start(refused).map(drop),
