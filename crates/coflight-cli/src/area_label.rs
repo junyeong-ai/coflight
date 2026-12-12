@@ -1,0 +1,61 @@
+//! The workspace label that shows a roadmap item's area on the board: the label named as the area,
+//! on the item's issue and on the unfinished sub-issues under it. Coflight creates an area's label
+//! when the workspace has none and never deletes, renames or recolours a label: people may use it,
+//! and Multica keeps a name for one label of the workspace.
+
+use coflight_multica::{Issue, LabelId, Multica, MulticaError, Named};
+
+/// The colour of a label Coflight creates for an area: one for every area, a muted slate, so that
+/// what an area's label says is its name.
+pub(crate) const COLOR: &str = "#64748b";
+
+/// The workspace's labels, listed when first needed and kept with those created since.
+pub(crate) struct AreaLabels<'a> {
+    multica: &'a Multica,
+    listed: Option<Vec<Named<LabelId>>>,
+}
+
+impl<'a> AreaLabels<'a> {
+    pub(crate) fn new(multica: &'a Multica) -> Self {
+        Self {
+            multica,
+            listed: None,
+        }
+    }
+
+    /// The label of `area`: the workspace's label named exactly it, created in [`COLOR`] when the
+    /// workspace has none. When the create is refused, the labels are listed again, so a label
+    /// another created first with the name is the one.
+    pub(crate) fn of(&mut self, area: &str) -> Result<LabelId, MulticaError> {
+        let listed = match &mut self.listed {
+            Some(listed) => listed,
+            None => self.listed.insert(self.multica.labels()?),
+        };
+        if let Some(label) = named(listed, area) {
+            return Ok(label.id.clone());
+        }
+        match self.multica.create_label(area, COLOR) {
+            Ok(created) => {
+                let id = created.id.clone();
+                listed.push(created);
+                Ok(id)
+            }
+            Err(refused) => {
+                let listed = self.listed.insert(self.multica.labels()?);
+                named(listed, area)
+                    .map(|label| label.id.clone())
+                    .ok_or(refused)
+            }
+        }
+    }
+}
+
+/// The label of `area` that `issue` carries, if it carries it.
+pub(crate) fn on<'i>(issue: &'i Issue, area: &str) -> Option<&'i Named<LabelId>> {
+    named(&issue.labels, area)
+}
+
+/// The label among `labels` named exactly `area`.
+fn named<'l>(labels: &'l [Named<LabelId>], area: &str) -> Option<&'l Named<LabelId>> {
+    labels.iter().find(|label| label.name == area)
+}
