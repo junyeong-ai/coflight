@@ -3,6 +3,7 @@
 //! they become their agent CLI in a run.
 
 mod agent_cli;
+mod area_label;
 mod base_branch;
 mod base_commit;
 mod branches;

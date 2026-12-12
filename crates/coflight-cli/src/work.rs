@@ -16,6 +16,7 @@ use coflight_multica::{
 };
 
 use crate::agent_cli::RanIn;
+use crate::area_label::{self, AreaLabels};
 use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
 use crate::git::{Git, GitError};
 use crate::issue_branch::{self, BranchError, OnBranch};
@@ -156,6 +157,8 @@ pub(crate) struct Worked {
     pub(crate) assigned: Option<String>,
     /// The issue of the roadmap item the call made the issue a sub-issue of.
     pub(crate) placed_under: Option<IssueKey>,
+    /// The area of the roadmap item the work goes under, whose label the call put on the issue.
+    pub(crate) labelled: Option<String>,
     /// The issue of the roadmap item the work goes under, which the call moved to `in_progress`.
     pub(crate) moved_item: Option<IssueKey>,
     /// The issue of the roadmap item the work went under, which the call closed in the status, as
@@ -374,6 +377,7 @@ fn brought(
         linked,
         assigned,
         placed_under,
+        labelled,
         moved_item,
     } = started;
     if matches!(call.verb, Verb::Land { .. } | Verb::Drop) {
@@ -436,6 +440,7 @@ fn brought(
         rebound,
         assigned,
         placed_under,
+        labelled,
         moved_item,
         closed_item,
         comment,
@@ -479,6 +484,8 @@ struct Started {
     assigned: Option<String>,
     /// The issue of the roadmap item `start` made it a sub-issue of.
     placed_under: Option<IssueKey>,
+    /// The area of the roadmap item the work goes under, whose label `start` put on it.
+    labelled: Option<String>,
     /// The issue of the roadmap item the work goes under, which `start` moved to `in_progress`.
     moved_item: Option<IssueKey>,
 }
@@ -491,6 +498,7 @@ impl Started {
             linked: Linked::Already,
             assigned: None,
             placed_under: None,
+            labelled: None,
             moved_item: None,
         }
     }
@@ -513,13 +521,14 @@ enum Linked {
 
 /// The issue `start` works on, on `branch`: the unfinished one recording the branch, else the one
 /// it names, else one an earlier `start` created and was stopped before linking, else one it
-/// creates, under the issue of the roadmap item it names or, when it says the work is outside the
-/// roadmap, under none, and none at all, with nothing written, when it says neither; brought to the
+/// creates, under the issue of the roadmap item it names or, when it says the work goes under no
+/// item, under none, and none at all, with nothing written, when it says neither; brought to the
 /// title and description it gives, assigned as [`Assigning`] says when it has no assignee, and
-/// refused when not in the project it names or not under that item's issue. The project, the
-/// member named and the item are found, and an issue it did not create is checked against them,
-/// before the branch is recorded; the item's issue is moved to `in_progress` once the work under it
-/// starts, and is assigned to nobody.
+/// refused when not in the project it names or not under that item's issue. The project, the member
+/// named and the item are found, and an issue it did not create is checked against them, before the
+/// branch is recorded; the issue carries the label of the item's area, when the item records one,
+/// and the item's issue is moved to `in_progress` once the work under it starts, and is assigned to
+/// nobody.
 fn started(
     git: &Git,
     multica: &Multica,
@@ -611,20 +620,19 @@ fn started(
     };
     multica.update_issue(&issue.id, &update)?;
     let placed_under = placing.map(|item| item.key.clone());
+    let labelled = label_area(multica, item.as_ref(), &issue)?;
     let assigned = match linked {
         Linked::Created => created_for,
         Linked::Adopted | Linked::Already | Linked::Bound | Linked::Rebound { .. } => assigning,
     }
     .map(|member| member.name);
-    let moved_item = match item {
-        Some(item) => start_item(multica, reads.catalog(), &item)?.then_some(item.key),
-        None => None,
-    };
+    let moved_item = start_item(multica, reads.catalog(), item.as_ref())?;
     Ok(Started {
         issue,
         linked,
         assigned,
         placed_under,
+        labelled,
         moved_item,
     })
 }
@@ -714,20 +722,44 @@ fn placed_under<'a>(
     }
 }
 
-/// Moves `item`, the issue of the roadmap item the work goes under, to `in_progress` while its work
-/// has not started, as [`issue_status::keep`] lets it, and says whether it did.
-fn start_item(multica: &Multica, catalog: &StatusCatalog, item: &Issue) -> Result<bool, WorkError> {
-    if catalog.category(&item.status) != Some(&StatusCategory::Unstarted) {
-        return Ok(false);
+/// When `item`, the issue of the roadmap item the work goes under if any, records an area, puts
+/// that area's label on `issue` unless it carries it, and says which area's label it put.
+fn label_area(
+    multica: &Multica,
+    item: Option<&Issue>,
+    issue: &Issue,
+) -> Result<Option<String>, MulticaError> {
+    let Some(area) = item.and_then(roadmap::area_of) else {
+        return Ok(None);
+    };
+    if area_label::on(issue, area).is_some() {
+        return Ok(None);
     }
+    let label = AreaLabels::new(multica).of(area)?;
+    multica.add_label(&issue.id, &label)?;
+    Ok(Some(area.to_owned()))
+}
+
+/// Moves `item`, the issue of the roadmap item the work goes under if any, to `in_progress` while
+/// its work has not started, as [`issue_status::keep`] lets it, and gives its key when it did.
+fn start_item(
+    multica: &Multica,
+    catalog: &StatusCatalog,
+    item: Option<&Issue>,
+) -> Result<Option<IssueKey>, WorkError> {
+    let Some(item) =
+        item.filter(|item| catalog.category(&item.status) == Some(&StatusCategory::Unstarted))
+    else {
+        return Ok(None);
+    };
     let started = StatusKey::in_progress();
     Ok(
         match status_change(multica, catalog, item, started.clone())? {
             Change::Moved { .. } => {
                 multica.set_status(&item.id, &started, RunStart::Suppressed)?;
-                true
+                Some(item.key.clone())
             }
-            Change::Created | Change::Unchanged | Change::Left { .. } => false,
+            Change::Created | Change::Unchanged | Change::Left { .. } => None,
         },
     )
 }
@@ -1246,6 +1278,12 @@ impl fmt::Display for Worked {
                 " Made it a sub-issue of its roadmap item's issue {item}."
             )?;
         }
+        if let Some(area) = &worked.labelled {
+            write!(
+                f,
+                " Put the label of its roadmap item's area, `{area}`, on it."
+            )?;
+        }
         if let Some(item) = &worked.moved_item {
             write!(
                 f,
@@ -1297,7 +1335,11 @@ pub(crate) mod tests {
     /// unfinished one of the same project and parent has the same title, nor one from an empty
     /// description.
     /// When `race` names an issue, the first branch recorded is recorded for that issue at the same
-    /// moment, as another checkout claiming it would.
+    /// moment, as another checkout claiming it would. The workspace's labels are the files
+    /// `labels/<id>`, each holding its name, and an issue's `labels` holds the ids on it, a line
+    /// each. A label is created unless one has its name, and refused once while `refuse-label` is
+    /// there; while `race-label` is, the next one is created by another at the same moment and its
+    /// create refused. Creating, putting on and taking off a label are writes.
     const FAKE_MULTICA: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 echo "$*" >> "$dir/calls"
@@ -1326,6 +1368,15 @@ blockers() {
   done < "$1/blocked-by"
   printf ']'
 }
+labelled() {
+  sep=''
+  printf '['
+  [ -f "$1/labels" ] && while read -r label; do
+    printf '%s{"id": "%s", "name": "%s"}' "$sep" "$label" "$(esc "$dir/labels/$label")"
+    sep=', '
+  done < "$1/labels"
+  printf ']'
+}
 json() {
   description=null; [ -f "$1/description" ] && description="\"$(esc "$1/description")\""
   project=null; [ -f "$1/project" ] && project="\"$(cat "$1/project")\""
@@ -1333,8 +1384,8 @@ json() {
   [ -f "$1/assignee" ] && assignee="\"assignee_type\": \"member\", \"assignee_id\": \"$(cat "$1/assignee")\""
   [ -f "$1/assignee-agent" ] && assignee="\"assignee_type\": \"agent\", \"assignee_id\": \"$(cat "$1/assignee-agent")\""
   parent=null; [ -f "$1/parent" ] && parent="\"$(cat "$1/parent")\""
-  printf '{"id": "%s", "identifier": "%s", "number": %s, "title": "%s", "description": %s, "status": "%s", "project_id": %s, "parent_issue_id": %s, %s, "metadata": %s, "blocked_by": %s}' \
-    "${1##*/}" "$(cat "$1/key")" "$(cat "$1/number")" "$(esc "$1/title")" "$description" "$(cat "$1/status")" "$project" "$parent" "$assignee" "$(meta "$1")" "$(blockers "$1")"
+  printf '{"id": "%s", "identifier": "%s", "number": %s, "title": "%s", "description": %s, "status": "%s", "project_id": %s, "parent_issue_id": %s, %s, "metadata": %s, "blocked_by": %s, "labels": %s}' \
+    "${1##*/}" "$(cat "$1/key")" "$(cat "$1/number")" "$(esc "$1/title")" "$description" "$(cat "$1/status")" "$project" "$parent" "$assignee" "$(meta "$1")" "$(blockers "$1")" "$(labelled "$1")"
 }
 find_issue() {
   for i in "$dir"/issues/*; do
@@ -1488,6 +1539,41 @@ case "$1 $2" in
         "${i##*/}" "$n" "$(esc "$i/comment-$n")" >> "$i/timeline"
     fi
     printf '{"id": "c-1", "revision": 1}' ;;
+  "label list")
+    sep=''
+    printf '['
+    for label in "$dir"/labels/*; do
+      [ -f "$label" ] || continue
+      printf '%s{"id": "%s", "name": "%s"}' "$sep" "${label##*/}" "$(esc "$label")"
+      sep=', '
+    done
+    printf ']' ;;
+  "label create")
+    for label in "$dir"/labels/*; do
+      [ -f "$label" ] && [ "$(cat "$label")" = "$4" ] || continue
+      echo "a label named $4 exists" >&2; exit 1
+    done
+    if [ -f "$dir/refuse-label" ]; then
+      rm "$dir/refuse-label"; echo "refused" >&2; exit 1
+    fi
+    mkdir -p "$dir/labels"
+    n="$(cat "$dir/next-label" 2>/dev/null || echo 1)"
+    echo $((n + 1)) > "$dir/next-label"
+    printf '%s' "$4" > "$dir/labels/label-$n"
+    if [ -f "$dir/race-label" ]; then
+      rm "$dir/race-label"; echo "a label named $4 exists" >&2; exit 1
+    fi
+    echo "label create label-$n $4 $6" >> "$dir/writes"
+    printf '{"id": "label-%s", "name": "%s", "color": "%s"}' "$n" "$4" "$6" ;;
+  "issue label")
+    i="$(find_issue "$4")" || exit 1
+    [ -f "$dir/labels/$5" ] || { echo "no label $5" >&2; exit 1; }
+    echo "label $3 ${i##*/} $5" >> "$dir/writes"
+    touch "$i/labels"
+    grep -vx -- "$5" "$i/labels" > "$i/labels.kept"
+    mv "$i/labels.kept" "$i/labels"
+    [ "$3" = remove ] || echo "$5" >> "$i/labels"
+    printf '[]' ;;
   "issue timeline")
     i="$(find_issue "$3")" || exit 1
     printf '['
@@ -1634,6 +1720,22 @@ esac
 
         pub(crate) fn writes(&self) -> String {
             fs::read_to_string(self.root.path().join("writes")).unwrap_or_default()
+        }
+
+        /// Adds the workspace label `name`, whose id is `id`.
+        pub(crate) fn label(&self, id: &str, name: &str) {
+            let labels = self.root.path().join("labels");
+            fs::create_dir_all(&labels).unwrap();
+            fs::write(labels.join(id), name).unwrap();
+        }
+
+        /// The names of the labels on `APP-<number>`, in the order they were put on.
+        pub(crate) fn labels(&self, number: u32) -> Vec<String> {
+            self.read(number, "labels")
+                .unwrap_or_default()
+                .lines()
+                .map(|id| fs::read_to_string(self.root.path().join("labels").join(id)).unwrap())
+                .collect()
         }
 
         pub(crate) fn calls(&self) -> String {
@@ -1988,6 +2090,56 @@ esac
         assert!(
             matches!(refused, WorkError::UnderAnother { .. }),
             "{refused}"
+        );
+    }
+
+    #[test]
+    fn start_under_a_roadmap_item_puts_the_label_of_the_item_s_area_on_the_issue_once() {
+        let board = Board::new();
+        item(&board, 5, "sign-in", "[]");
+        item(&board, 6, "reset", "[]");
+        fs::write(
+            board
+                .root
+                .path()
+                .join("issues/issue-5/meta-coflight.roadmap_area"),
+            "Accounts",
+        )
+        .unwrap();
+        let under = |parent: &str| {
+            start(Start {
+                title: Some(format!("{parent} form")),
+                parent: Some(parent.to_owned()),
+                ..Start::default()
+            })
+        };
+
+        let created = board.run(&under("sign-in")).unwrap();
+        assert!(
+            created
+                .to_string()
+                .contains(" Put the label of its roadmap item's area, `Accounts`, on it."),
+            "{created}"
+        );
+        assert_eq!(
+            (board.labels(20), board.labels(5)),
+            (vec!["Accounts".to_owned()], Vec::<String>::new())
+        );
+        let writes = board.writes();
+        assert_eq!(board.worked(&under("sign-in")).labelled, None);
+        assert_eq!(board.writes(), writes);
+
+        // Work under an item in no area gets no label.
+        git(
+            &board.work,
+            &["switch", "--quiet", "--create", "feature/reset"],
+        );
+        let called = board.calls().len();
+        assert_eq!(board.worked(&under("reset")).labelled, None);
+        assert!(
+            !board.calls()[called..].contains("label"),
+            "{}",
+            board.calls()
         );
     }
 

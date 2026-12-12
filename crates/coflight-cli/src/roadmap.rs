@@ -4,9 +4,12 @@
 //! a branch, as the work's own issue, and Coflight closes it only when the roadmap says the item was
 //! done or dropped, or when it cannot tell and every sub-issue the work was broken into is finished.
 //! An item that leaves the roadmap without being done is recorded on its issue, so that its key,
-//! coming back, takes the issue up again. An issue it closes says why in a note. A run writes only
-//! what changed.
+//! coming back, takes the issue up again. An issue it closes says why in a note. An item's area,
+//! and its place there in an ordered roadmap, are recorded on its issue, and the area shows as a
+//! workspace label on the issue and the unfinished sub-issues under it ([`area_label`]). A run
+//! writes only what changed.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
@@ -18,14 +21,15 @@ use coflight_contract::{
     RoadmapItemsError, ScopesCommand,
 };
 use coflight_multica::{
-    Issue, IssueKey, IssueUpdate, MetadataValue, Multica, MulticaError, NewIssue, Project,
-    ProjectId, RepositoryIdentity, RunStart, StatusCatalog, StatusCategory, StatusKey,
-    TimelineEntry,
+    Issue, IssueKey, IssueScope, IssueUpdate, LabelId, MetadataValue, Multica, MulticaError,
+    NewIssue, Project, ProjectId, RepositoryIdentity, RunStart, StatusCatalog, StatusCategory,
+    StatusKey, TimelineEntry,
 };
 use coflight_process::{Captured, output_within};
 use jiff::Timestamp;
 
 use crate::agent_cli::RanIn;
+use crate::area_label::{self, AreaLabels};
 use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
 use crate::brief;
 use crate::git::{Git, GitError};
@@ -143,19 +147,20 @@ pub(crate) enum Kept {
 pub(crate) enum Step {
     /// The item has no issue: one is created.
     Create(PlannedItem),
-    /// Its issue records no branch and is brought to it in `fields`, none when it matches.
+    /// Its issue is brought to it in `fields` and `labels`, none when it matches.
     Align {
         issue: Issue,
         item: PlannedItem,
         fields: Vec<Field>,
+        labels: Labelling,
     },
     /// It is on the roadmap again, and its issue records that it left: the record goes, the issue
-    /// is reopened when `reopen`, and it is brought to the item in `fields` while it records no
-    /// branch.
+    /// is reopened when `reopen`, and it is brought to the item in `fields` and `labels`.
     Return {
         issue: Issue,
         item: PlannedItem,
         fields: Vec<Field>,
+        labels: Labelling,
         reopen: bool,
     },
     /// Its issue moves to `to`, for `why`, with a note saying so.
@@ -226,20 +231,27 @@ pub(crate) enum Told {
 /// What a run did to an item's issue.
 #[derive(Debug)]
 pub(crate) enum Did {
-    Created(IssueKey),
+    /// It created `issue`, with the label of `area` when the item has one.
+    Created {
+        issue: IssueKey,
+        area: Option<String>,
+    },
     /// It took up `issue`, an unfinished issue of the project with the item's title, beside which
-    /// Multica creates no other, and brought it to the item in `fields`.
+    /// Multica creates no other, and brought it to the item in `fields` and `labels`.
     Adopted {
         issue: IssueKey,
         fields: Vec<Field>,
+        labels: Labelling,
     },
     Aligned {
         issue: IssueKey,
         fields: Vec<Field>,
+        labels: Labelling,
     },
     Returned {
         issue: IssueKey,
         fields: Vec<Field>,
+        labels: Labelling,
         reopened: bool,
     },
     Closed {
@@ -263,6 +275,18 @@ pub(crate) enum Field {
     Area,
     /// Its place in its area, which it records under [`ORDER_KEY`].
     Place,
+}
+
+/// What a run puts on, or takes off, an item's issue and the unfinished sub-issues under it of the
+/// labels of areas ([`area_label`]): the label of the item's area on those that lack it, and the
+/// label of the area the issue records off those that carry it once the item left that area. No
+/// other label is touched.
+#[derive(Debug, Default)]
+pub(crate) struct Labelling {
+    /// The item's area, and the issues that lack its label.
+    put: Option<(String, Vec<Issue>)>,
+    /// The area the item left, and the issues that carry its label, each with the label.
+    taken: Option<(String, Vec<(Issue, LabelId)>)>,
 }
 
 /// Keeps the issues of the roadmap the checkout `git`'s repository declares, as `asked`, at `now`,
@@ -317,6 +341,7 @@ pub(crate) fn run(
             .map(|listed| listed.id.clone())
             .collect(),
         project,
+        unfinished: OnceCell::new(),
         now,
     };
     let mut steps = Vec::new();
@@ -338,12 +363,13 @@ pub(crate) fn run(
         .into_iter()
         .enumerate()
         .partition(|(_, (_, step))| matches!(step, Step::Create(_)));
+    let mut area_labels = AreaLabels::new(multica);
     let mut written: Vec<_> = others
         .into_iter()
         .chain(creates)
         .map(|(at, (key, step))| {
             let did = board
-                .apply(&mut reads, step, scopes.get(&key))
+                .apply(&mut reads, &mut area_labels, step, scopes.get(&key))
                 .unwrap_or_else(|error| Did::Failed(error.to_string()));
             (at, key, did)
         })
@@ -535,6 +561,8 @@ struct Board<'a> {
     project: Project,
     /// The place of each planned item in its area, by its key, when the roadmap is ordered.
     places: BTreeMap<String, u32>,
+    /// The workspace's unfinished issues, listed once when an item's labels first need them.
+    unfinished: OnceCell<Vec<Issue>>,
     now: Timestamp,
 }
 
@@ -553,6 +581,7 @@ impl Board<'_> {
                     [] => match self.ended(&item.key)? {
                         Some(ended) if self.reopens(&ended) => Step::Return {
                             fields: self.differences(&ended, &item, scopes),
+                            labels: self.labelling(&ended, &item)?,
                             issue: ended,
                             item,
                             reopen: true,
@@ -572,20 +601,25 @@ impl Board<'_> {
                     },
                     [issue] if has_left(issue) => Step::Return {
                         fields: self.differences(issue, &item, scopes),
+                        labels: self.labelling(issue, &item)?,
                         issue: issue.clone(),
                         item,
                         reopen: false,
                     },
-                    [issue] => match self.differences(issue, &item, scopes) {
-                        fields if fields.is_empty() && records_branch(issue) => {
+                    [issue] => {
+                        let fields = self.differences(issue, &item, scopes);
+                        let labels = self.labelling(issue, &item)?;
+                        if fields.is_empty() && labels.is_empty() && records_branch(issue) {
                             Step::Told(Told::Working(issue.key.clone()))
+                        } else {
+                            Step::Align {
+                                fields,
+                                labels,
+                                issue: issue.clone(),
+                                item,
+                            }
                         }
-                        fields => Step::Align {
-                            fields,
-                            issue: issue.clone(),
-                            item,
-                        },
-                    },
+                    }
                     shared => Step::Failed(format!(
                         "several unfinished issues keep it ({}); cancel all but one",
                         listed_keys(shared.iter().map(|issue| &issue.key))
@@ -719,30 +753,89 @@ impl Board<'_> {
             .collect()
     }
 
-    /// Does what `step` asks, bringing an issue to its item's planned `scopes`.
+    /// What of the labels of areas `issue`, the issue of `item`, and the unfinished sub-issues
+    /// under it ask for, as [`Labelling`] says.
+    fn labelling(&self, issue: &Issue, item: &PlannedItem) -> Result<Labelling, MulticaError> {
+        let area = item.area.as_deref();
+        let left = area_of(issue).filter(|recorded| Some(*recorded) != area);
+        if area.is_none() && left.is_none() {
+            return Ok(Labelling::default());
+        }
+        let issues: Vec<Issue> = std::iter::once(issue.clone())
+            .chain(self.unfinished_sub_issues(issue)?)
+            .collect();
+        let put = area.map(|area| {
+            let lacking: Vec<Issue> = issues
+                .iter()
+                .filter(|issue| area_label::on(issue, area).is_none())
+                .cloned()
+                .collect();
+            (area.to_owned(), lacking)
+        });
+        let taken = left.map(|left| {
+            let carrying: Vec<(Issue, LabelId)> = issues
+                .iter()
+                .filter_map(|issue| {
+                    area_label::on(issue, left).map(|label| (issue.clone(), label.id.clone()))
+                })
+                .collect();
+            (left.to_owned(), carrying)
+        });
+        Ok(Labelling {
+            put: put.filter(|(_, lacking)| !lacking.is_empty()),
+            taken: taken.filter(|(_, carrying)| !carrying.is_empty()),
+        })
+    }
+
+    /// The unfinished sub-issues of `issue`, found among the workspace's unfinished issues, which
+    /// are listed once, when first needed: a sub-issue may be in any project, and one listing
+    /// serves every item.
+    fn unfinished_sub_issues(&self, issue: &Issue) -> Result<Vec<Issue>, MulticaError> {
+        let listed = if let Some(listed) = self.unfinished.get() {
+            listed
+        } else {
+            let read = self
+                .multica
+                .issues(IssueScope::Workspace, &self.catalog.unfinished())?;
+            self.unfinished.get_or_init(|| read)
+        };
+        Ok(listed
+            .iter()
+            .filter(|listed| listed.parent.as_ref() == Some(&issue.id))
+            .cloned()
+            .collect())
+    }
+
+    /// Does what `step` asks, bringing an issue to its item's planned `scopes` and finding the
+    /// labels of areas among `area_labels`.
     fn apply(
         &self,
         reads: &mut Reads<'_>,
+        area_labels: &mut AreaLabels<'_>,
         step: Step,
         scopes: Option<&BTreeSet<Scope>>,
     ) -> Result<Did, RoadmapError> {
         match step {
-            Step::Create(item) => self.created(&item, scopes),
+            Step::Create(item) => self.created(area_labels, &item, scopes),
             Step::Align {
                 issue,
                 item,
                 fields,
+                labels: labelling,
             } => {
+                self.label(area_labels, &labelling)?;
                 self.align(&issue, &item, &fields, scopes)?;
                 Ok(Did::Aligned {
                     issue: issue.key,
                     fields,
+                    labels: labelling,
                 })
             }
             Step::Return {
                 issue,
                 item,
                 fields,
+                labels: labelling,
                 reopen,
             } => {
                 if reopen {
@@ -750,10 +843,12 @@ impl Board<'_> {
                         .set_status(&issue.id, &StatusKey::todo(), RunStart::Suppressed)?;
                 }
                 self.multica.delete_metadata(&issue.id, LEFT_KEY)?;
+                self.label(area_labels, &labelling)?;
                 self.align(&issue, &item, &fields, scopes)?;
                 Ok(Did::Returned {
                     issue: issue.key,
                     fields,
+                    labels: labelling,
                     reopened: reopen,
                 })
             }
@@ -793,10 +888,12 @@ impl Board<'_> {
     }
 
     /// Creates the issue of `item`, or takes up the one Multica names when it refuses to create
-    /// another with the item's title beside it, and records the item on it. It is created in
-    /// `todo`, not `backlog`, where a person parks work: the roadmap plans the item.
+    /// another with the item's title beside it, and records the item on it, with the label of its
+    /// area from `area_labels`. It is created in `todo`, not `backlog`, where a person parks work:
+    /// the roadmap plans the item.
     fn created(
         &self,
+        area_labels: &mut AreaLabels<'_>,
         item: &PlannedItem,
         scopes: Option<&BTreeSet<Scope>>,
     ) -> Result<Did, RoadmapError> {
@@ -829,14 +926,31 @@ impl Board<'_> {
             });
         }
         let fields = self.differences(&issue, item, scopes);
+        // A new issue has no sub-issue yet, so its labels need no listing.
+        let labelling = if adopted {
+            self.labelling(&issue, item)?
+        } else {
+            Labelling {
+                put: item
+                    .area
+                    .as_ref()
+                    .map(|area| (area.clone(), vec![issue.clone()])),
+                taken: None,
+            }
+        };
+        self.label(area_labels, &labelling)?;
         self.align(&issue, item, &fields, scopes)?;
         Ok(if adopted {
             Did::Adopted {
                 issue: issue.key,
                 fields,
+                labels: labelling,
             }
         } else {
-            Did::Created(issue.key)
+            Did::Created {
+                issue: issue.key,
+                area: item.area.clone(),
+            }
         })
     }
 
@@ -863,6 +977,28 @@ impl Board<'_> {
             1 => eligible.pop(),
             _ => None,
         })
+    }
+
+    /// Takes the label of the area the item left off the issues `labelling` names, and puts the
+    /// label of its area, found or created among `area_labels`, on the others. It goes before the
+    /// area is recorded, so that a run stopped in between still knows the area the item left.
+    fn label(
+        &self,
+        area_labels: &mut AreaLabels<'_>,
+        labelling: &Labelling,
+    ) -> Result<(), MulticaError> {
+        if let Some((_, carrying)) = &labelling.taken {
+            for (issue, label) in carrying {
+                self.multica.remove_label(&issue.id, label)?;
+            }
+        }
+        if let Some((area, lacking)) = &labelling.put {
+            let label = area_labels.of(area)?;
+            for issue in lacking {
+                self.multica.add_label(&issue.id, &label)?;
+            }
+        }
+        Ok(())
     }
 
     /// Writes `fields` of `item` on `issue`.
@@ -1124,21 +1260,58 @@ impl Field {
     }
 }
 
-/// What a dry run would bring of `fields` to the item, as the end of a sentence.
-fn bringing(fields: &[Field]) -> String {
-    if fields.is_empty() {
-        String::new()
-    } else {
-        format!(" and bring its {} to the item", fields_listed(fields))
+impl Labelling {
+    /// Whether it puts on and takes off no label.
+    fn is_empty(&self) -> bool {
+        self.put.is_none() && self.taken.is_none()
+    }
+
+    /// What it puts on and takes off, as clauses of a sentence, in the past when `done`.
+    fn clauses(&self, done: bool) -> Vec<String> {
+        let mut clauses = Vec::new();
+        if let Some((area, lacking)) = &self.put {
+            let keys: Vec<String> = lacking.iter().map(|issue| issue.key.to_string()).collect();
+            clauses.push(format!("put the label `{area}` on {}", and_listed(&keys)));
+        }
+        if let Some((area, carrying)) = &self.taken {
+            let keys: Vec<String> = carrying
+                .iter()
+                .map(|(issue, _)| issue.key.to_string())
+                .collect();
+            let take = if done { "took" } else { "take" };
+            clauses.push(format!(
+                "{take} the label `{area}` off {}",
+                and_listed(&keys)
+            ));
+        }
+        clauses
     }
 }
 
-/// What a run brought of `fields` to the item, as the end of a sentence.
-fn brought(fields: &[Field]) -> String {
-    if fields.is_empty() {
-        String::new()
-    } else {
-        format!(", and brought its {} to the item", fields_listed(fields))
+/// The clause `bringing`, saying what a run brings to the item when it brings anything, then
+/// those saying what it does of `labels`, in the past when `done`.
+fn with_labels(bringing: Option<String>, labels: &Labelling, done: bool) -> Vec<String> {
+    bringing.into_iter().chain(labels.clauses(done)).collect()
+}
+
+/// What a dry run would bring of `fields` to the item and do of `labels`, as the end of a
+/// sentence.
+fn bringing(fields: &[Field], labels: &Labelling) -> String {
+    let bring =
+        (!fields.is_empty()).then(|| format!("bring its {} to the item", fields_listed(fields)));
+    match with_labels(bring, labels, false) {
+        clauses if clauses.is_empty() => String::new(),
+        clauses => format!(" and {}", and_listed(&clauses)),
+    }
+}
+
+/// What a run brought of `fields` to the item and did of `labels`, as the end of a sentence.
+fn brought(fields: &[Field], labels: &Labelling) -> String {
+    let bring =
+        (!fields.is_empty()).then(|| format!("brought its {} to the item", fields_listed(fields)));
+    match with_labels(bring, labels, true) {
+        clauses if clauses.is_empty() => String::new(),
+        clauses => format!(", and {}", and_listed(&clauses)),
     }
 }
 
@@ -1151,10 +1324,15 @@ fn giving(why: &Closing) -> String {
 
 /// `fields` as a sentence lists them: `title, description and refs`.
 fn fields_listed(fields: &[Field]) -> String {
-    let names: Vec<&str> = fields.iter().map(|field| field.name()).collect();
+    let names: Vec<String> = fields.iter().map(|field| field.name().to_owned()).collect();
+    and_listed(&names)
+}
+
+/// `names` as a sentence lists them: `a, b and c`.
+fn and_listed(names: &[String]) -> String {
     match names.split_last() {
         None => String::new(),
-        Some((last, [])) => (*last).to_owned(),
+        Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
@@ -1206,32 +1384,55 @@ struct Planning<'a>(&'a Step);
 impl fmt::Display for Planning<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            Step::Create(_) => write!(f, "would create its issue."),
-            Step::Align { issue, fields, .. } if fields.is_empty() => {
-                write!(f, "{} is as the item says.", issue.key)
-            }
-            Step::Align { issue, fields, .. } => write!(
+            Step::Create(PlannedItem {
+                area: Some(area), ..
+            }) => write!(
                 f,
-                "would bring the {} of {} to the item.",
-                fields_listed(fields),
-                issue.key
+                "would create its issue and put the label `{area}` on it."
             ),
+            Step::Create(_) => write!(f, "would create its issue."),
+            Step::Align {
+                issue,
+                fields,
+                labels,
+                ..
+            } => {
+                let bring = (!fields.is_empty()).then(|| {
+                    format!(
+                        "bring the {} of {} to the item",
+                        fields_listed(fields),
+                        issue.key
+                    )
+                });
+                match with_labels(bring, labels, false) {
+                    clauses if clauses.is_empty() => {
+                        write!(f, "{} is as the item says.", issue.key)
+                    }
+                    clauses => write!(f, "would {}.", and_listed(&clauses)),
+                }
+            }
             Step::Return {
                 issue,
                 fields,
+                labels,
                 reopen: true,
                 ..
             } => write!(
                 f,
                 "would reopen {}, as the item is on the roadmap again{}.",
                 issue.key,
-                bringing(fields)
+                bringing(fields, labels)
             ),
-            Step::Return { issue, fields, .. } => write!(
+            Step::Return {
+                issue,
+                fields,
+                labels,
+                ..
+            } => write!(
                 f,
                 "would take the item, which is on the roadmap again, back onto {}{}.",
                 issue.key,
-                bringing(fields)
+                bringing(fields, labels)
             ),
             Step::Close {
                 issue,
@@ -1287,37 +1488,55 @@ impl fmt::Display for Told {
 impl fmt::Display for Did {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Created(issue) => write!(f, "created {issue}."),
-            Self::Adopted { issue, fields } if fields.is_empty() => write!(
+            Self::Created {
+                issue,
+                area: Some(area),
+            } => write!(f, "created {issue} and put the label `{area}` on it."),
+            Self::Created { issue, area: None } => write!(f, "created {issue}."),
+            Self::Adopted {
+                issue,
+                fields,
+                labels,
+            } => write!(
                 f,
-                "took up {issue}, an unfinished issue of the project with its title."
+                "took up {issue}, an unfinished issue of the project with its title{}.",
+                brought(fields, labels)
             ),
-            Self::Adopted { issue, fields } => write!(
-                f,
-                "took up {issue}, an unfinished issue of the project with its title, and brought its {} to the item.",
-                fields_listed(fields)
-            ),
-            Self::Aligned { issue, fields } if fields.is_empty() => {
-                write!(f, "{issue} is as the item says.")
+            Self::Aligned {
+                issue,
+                fields,
+                labels,
+            } => {
+                let bring = (!fields.is_empty()).then(|| {
+                    format!(
+                        "brought the {} of {issue} to the item",
+                        fields_listed(fields)
+                    )
+                });
+                match with_labels(bring, labels, true) {
+                    clauses if clauses.is_empty() => write!(f, "{issue} is as the item says."),
+                    clauses => write!(f, "{}.", and_listed(&clauses)),
+                }
             }
-            Self::Aligned { issue, fields } => write!(
-                f,
-                "brought the {} of {issue} to the item.",
-                fields_listed(fields)
-            ),
             Self::Returned {
                 issue,
                 fields,
+                labels,
                 reopened: true,
             } => write!(
                 f,
                 "reopened {issue}, as the item is on the roadmap again{}.",
-                brought(fields)
+                brought(fields, labels)
             ),
-            Self::Returned { issue, fields, .. } => write!(
+            Self::Returned {
+                issue,
+                fields,
+                labels,
+                ..
+            } => write!(
                 f,
                 "took the item, which is on the roadmap again, back onto {issue}{}.",
-                brought(fields)
+                brought(fields, labels)
             ),
             Self::Closed {
                 issue,
@@ -1544,7 +1763,7 @@ mod tests {
         );
         assert_eq!(
             kept(&board, true).unwrap().to_string(),
-            "Nothing was written (--dry-run):\n`reset`: would bring the place in its area of APP-22 to the item.\n`export`: APP-21 is as the item says.\n`sign-in`: would bring the place in its area of APP-20 to the item.\n`search`: would bring the area and place in its area of APP-23 to the item.\n"
+            "Nothing was written (--dry-run):\n`reset`: would bring the place in its area of APP-22 to the item.\n`export`: APP-21 is as the item says.\n`sign-in`: would bring the place in its area of APP-20 to the item.\n`search`: would bring the area and place in its area of APP-23 to the item and put the label `Billing` on APP-23.\n"
         );
         said(&board);
         assert_eq!(
@@ -1578,7 +1797,7 @@ mod tests {
         );
         assert_eq!(
             said(&board),
-            "`reset`: brought the place in its area of APP-22 to the item.\n`export`: brought the area and place in its area of APP-21 to the item.\n`sign-in`: brought the area and place in its area of APP-20 to the item.\n`search`: brought the place in its area of APP-23 to the item.\n"
+            "`reset`: brought the place in its area of APP-22 to the item.\n`export`: brought the area and place in its area of APP-21 to the item, put the label `Accounts` on APP-21 and took the label `Billing` off APP-21.\n`sign-in`: brought the area and place in its area of APP-20 to the item and took the label `Accounts` off APP-20.\n`search`: brought the place in its area of APP-23 to the item.\n"
         );
         assert_eq!(
             [recorded(20), recorded(21), recorded(22), recorded(23)],
@@ -1592,6 +1811,173 @@ mod tests {
         assert_eq!(board.read(21, "title"), some("Export"));
         assert!(
             said(&board).contains("`export`: APP-21 records a branch, so its work keeps it.\n")
+        );
+    }
+
+    /// Adds `APP-<number>` in `status` as a sub-issue of `APP-<parent>`.
+    fn sub_issue(board: &Board, number: u32, status: &str, parent: u32) {
+        board.issue(number, status, None);
+        fs::write(
+            board
+                .root
+                .path()
+                .join(format!("issues/issue-{number}/parent")),
+            format!("issue-{parent}"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_area_s_label_goes_on_its_item_s_issue_and_unfinished_sub_issues_and_moves_with_the_area()
+    {
+        let board = Board::new();
+        declared(&board);
+        board.label("label-7", "Billing");
+        board.label("label-8", "Urgent");
+        let on = |number| board.labels(number).join(", ");
+        items(
+            &board,
+            &json!([
+                in_area("sign-in", "Sign-in", "Accounts"),
+                in_area("export", "Export", "Billing"),
+                planned("search", "Search")
+            ]),
+        );
+        assert_eq!(
+            kept(&board, true).unwrap().to_string(),
+            "Nothing was written (--dry-run):\n`sign-in`: would create its issue and put the label `Accounts` on it.\n`export`: would create its issue and put the label `Billing` on it.\n`search`: would create its issue.\n"
+        );
+        assert_eq!(
+            said(&board),
+            "`sign-in`: created APP-20 and put the label `Accounts` on it.\n`export`: created APP-21 and put the label `Billing` on it.\n`search`: created APP-22.\n"
+        );
+        assert_eq!([on(20), on(21), on(22)], ["Accounts", "Billing", ""]);
+        // The labels are listed once, and only the missing one is created, in the areas' colour.
+        let calls = board.calls();
+        assert_eq!(
+            (
+                calls.matches("label list").count(),
+                calls.matches("label create").count()
+            ),
+            (1, 1)
+        );
+        assert!(
+            calls.contains(&format!(
+                "label create --name Accounts --color {}",
+                area_label::COLOR
+            )),
+            "{calls}"
+        );
+
+        // An unfinished sub-issue gets the label beside its own; a finished one is left as it is.
+        sub_issue(&board, 30, "in_progress", 20);
+        sub_issue(&board, 31, "done", 20);
+        fs::write(
+            board.root.path().join("issues/issue-30/labels"),
+            "label-8\n",
+        )
+        .unwrap();
+        assert_eq!(
+            said(&board),
+            "`sign-in`: put the label `Accounts` on APP-30.\n`export`: APP-21 is as the item says.\n`search`: APP-22 is as the item says.\n"
+        );
+        assert_eq!([on(30), on(31)], ["Urgent, Accounts", ""]);
+        let writes = board.writes();
+        said(&board);
+        assert_eq!(board.writes(), writes);
+
+        // One item moves to another area and another leaves its, though its issue records a branch:
+        // the labels of the areas left come off, and no label is deleted or otherwise touched.
+        fs::write(
+            board
+                .root
+                .path()
+                .join("issues/issue-21/meta-coflight.branch"),
+            "feature/export",
+        )
+        .unwrap();
+        items(
+            &board,
+            &json!([
+                in_area("sign-in", "Sign-in", "Billing"),
+                planned("export", "Export"),
+                planned("search", "Search")
+            ]),
+        );
+        assert_eq!(
+            kept(&board, true).unwrap().to_string(),
+            "Nothing was written (--dry-run):\n`sign-in`: would bring the area of APP-20 to the item, put the label `Billing` on APP-20 and APP-30 and take the label `Accounts` off APP-20 and APP-30.\n`export`: would bring the area of APP-21 to the item and take the label `Billing` off APP-21.\n`search`: APP-22 is as the item says.\n"
+        );
+        assert_eq!(
+            said(&board),
+            "`sign-in`: brought the area of APP-20 to the item, put the label `Billing` on APP-20 and APP-30 and took the label `Accounts` off APP-20 and APP-30.\n`export`: brought the area of APP-21 to the item and took the label `Billing` off APP-21.\n`search`: APP-22 is as the item says.\n"
+        );
+        assert_eq!(
+            [on(20), on(21), on(30), on(31)],
+            ["Billing", "", "Urgent, Billing", ""]
+        );
+        let calls = board.calls();
+        assert_eq!(
+            (
+                fs::read_dir(board.root.path().join("labels"))
+                    .unwrap()
+                    .count(),
+                calls.contains("label delete") || calls.contains("label update")
+            ),
+            (3, false)
+        );
+        assert!(
+            said(&board).contains("`export`: APP-21 records a branch, so its work keeps it.\n")
+        );
+    }
+
+    #[test]
+    fn a_label_another_created_first_is_the_area_s_and_one_not_created_leaves_the_area_to_the_next_run()
+     {
+        let board = Board::new();
+        declared(&board);
+        fs::write(board.root.path().join("race-label"), "").unwrap();
+        items(&board, &json!([in_area("sign-in", "Sign-in", "Accounts")]));
+        assert_eq!(
+            said(&board),
+            "`sign-in`: created APP-20 and put the label `Accounts` on it.\n"
+        );
+        assert_eq!(
+            (
+                board.labels(20),
+                board.calls().matches("label list").count()
+            ),
+            (vec!["Accounts".to_owned()], 2)
+        );
+
+        // A create refused for another reason fails the item, whose issue then records no area, so
+        // the next run puts both right.
+        fs::write(board.root.path().join("refuse-label"), "").unwrap();
+        items(
+            &board,
+            &json!([
+                in_area("sign-in", "Sign-in", "Accounts"),
+                in_area("export", "Export", "Billing")
+            ]),
+        );
+        let kept = kept(&board, false).unwrap();
+        let lines: Vec<String> = kept.to_string().lines().map(str::to_owned).collect();
+        assert_eq!(kept.failed(), 1);
+        assert!(
+            lines[1].starts_with("`export`: failed: ") && lines[1].contains("refused"),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(
+            (
+                board.read(21, "meta-coflight.roadmap_area"),
+                board.labels(21)
+            ),
+            (None, Vec::<String>::new())
+        );
+        assert_eq!(
+            said(&board),
+            "`sign-in`: APP-20 is as the item says.\n`export`: brought the area of APP-21 to the item and put the label `Billing` on APP-21.\n"
         );
     }
 
