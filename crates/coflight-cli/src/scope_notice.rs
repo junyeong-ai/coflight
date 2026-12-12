@@ -1042,11 +1042,7 @@ esac
         );
         let none = theirs(&[("ui:cart", 5)]);
         compare(&multica, &this, &mut ours, &none, &outside());
-        assert!(
-            posted(3).ends_with("없습니다.\n\n- 세션: 에이전트 세션을 찾지 못했습니다.\n"),
-            "{}",
-            posted(3)
-        );
+        assert!(posted(3).ends_with("없습니다.\n"), "{}", posted(3));
     }
 
     #[test]

@@ -53,14 +53,12 @@ impl RanIn {
         })
     }
 
-    /// The fact a comment lists, without its list mark, or `None` in a run.
+    /// The fact a comment lists, without its list mark, or `None` where there is no session to name:
+    /// in a run, and outside any agent session.
     pub(crate) fn fact(&self) -> Option<String> {
         match self {
-            Self::Run => None,
-            Self::Sessions(sessions) if sessions.is_empty() => {
-                Some("세션: 에이전트 세션을 찾지 못했습니다.".to_owned())
-            }
-            Self::Sessions(sessions) => Some(format!("세션: {sessions}")),
+            Self::Sessions(sessions) if !sessions.is_empty() => Some(format!("세션: {sessions}")),
+            Self::Run | Self::Sessions(_) => None,
         }
     }
 
@@ -359,13 +357,7 @@ pub(crate) mod tests {
                 format!(" claude_code={CLAUDE_ID}")
             )
         );
-        assert_eq!(
-            said(sessions(None, None)),
-            (
-                Some("세션: 에이전트 세션을 찾지 못했습니다.".to_owned()),
-                String::new()
-            )
-        );
+        assert_eq!(said(sessions(None, None)), (None, String::new()));
         assert_eq!(said(RanIn::Run), (None, String::new()));
     }
 

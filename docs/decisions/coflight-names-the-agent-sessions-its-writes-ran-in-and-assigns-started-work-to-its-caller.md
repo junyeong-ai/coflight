@@ -41,6 +41,9 @@ On 2026-12-11 the maintainer decided that a snapshot holds while its issue is un
 as long; why is in
 [checkouts-publish-their-work-to-their-issues-and-issues-tell-each-other-of-shared-scopes-and-questions.md](checkouts-publish-their-work-to-their-issues-and-issues-tell-each-other-of-shared-scopes-and-questions.md).
 
+On 2026-12-12: where verbs run from a scheduled pass, every comment said "세션: 에이전트 세션을 찾지 못했습니다.", which
+reads as a failure. The maintainer had that line dropped.
+
 ## Decision
 
 1. **What Coflight writes to the board names the agent sessions it ran in.** That covers the comments of work verbs,
@@ -49,6 +52,8 @@ as long; why is in
      session.
    - With more than one session, all are named, without guessing which is the inner one.
    - Inside a Multica run nothing is named: Multica records the run's agent as the actor.
+   - Outside any agent session nothing is named either: there is no session to name, and a line saying so reads
+     as a failure.
 2. **A snapshot keeps the agent sessions that last published it.** A publish outside any session, such as one a
    scheduler starts or a commit made outside a session, keeps them; a publish in a Multica run names none.
 3. **Started work with no assignee goes to the member who started it.** An existing assignee, whether person, agent

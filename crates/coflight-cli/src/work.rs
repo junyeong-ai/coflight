@@ -1708,7 +1708,7 @@ esac
         assert_eq!(
             comments[0],
             format!(
-                "{}\n\n- 세션: 에이전트 세션을 찾지 못했습니다.\n\n{}",
+                "{}\n\n{}",
                 started_on_branch(),
                 marker::block(KIND, "version=0")
             )
@@ -1838,11 +1838,7 @@ esac
                 Some("- 세션: Claude Code `1a5b3c47`, Codex `3a4b5c6d`"),
                 format!(" claude_code={CLAUDE_ID} codex={CODEX_ID}"),
             ),
-            (
-                outside(),
-                Some("- 세션: 에이전트 세션을 찾지 못했습니다."),
-                String::new(),
-            ),
+            (outside(), None, String::new()),
             (RanIn::Run, None, String::new()),
         ]
         .into_iter()
@@ -2057,7 +2053,7 @@ esac
             (
                 Some("done".to_owned()),
                 vec![
-                    "/note 로드맵이 더는 이 항목을 계획하지 않고 하위 이슈가 모두 끝나 이 이슈를 `done`으로 옮깁니다.\n\n- 세션: 에이전트 세션을 찾지 못했습니다.\n\n```coflight\nclosed version=0 to=done\n```\n"
+                    "/note 로드맵이 더는 이 항목을 계획하지 않고 하위 이슈가 모두 끝나 이 이슈를 `done`으로 옮깁니다.\n\n```coflight\nclosed version=0 to=done\n```\n"
                         .to_owned()
                 ]
             )
