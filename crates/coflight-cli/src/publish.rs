@@ -25,7 +25,7 @@ use jiff::Timestamp;
 use crate::agent_cli::{RanIn, Sessions};
 use crate::base_branch::{self, BaseBranch, BaseBranchError};
 use crate::base_commit::{Base, BaseError};
-use crate::git::{CommitSha, Git, GitError};
+use crate::git::{Git, GitError};
 use crate::in_zone::InZone;
 use crate::issue_branch::{self, BranchError, OnBranch};
 use crate::output;
@@ -33,6 +33,7 @@ use crate::planned_scopes::{self, DeclareError, Declared, Planned};
 use crate::scope_notice::{self, NoticeError, Notices};
 use crate::snapshot::{self, Oversized, Published, Scope, ScopesFrom, Snapshot};
 use crate::timeout::Failed;
+use coflight_contract::CommitSha;
 
 pub(crate) mod hook;
 

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent_cli::RanIn;
 use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
-use crate::git::{CommitSha, Git, GitError};
+use crate::git::{Git, GitError};
 use crate::issue_branch;
 use crate::issue_comment;
 use crate::marker;
@@ -32,6 +32,7 @@ use crate::publish::{PublishError, Reads};
 use crate::sha256;
 use crate::timeout::Failed;
 use crate::work::{self, Call, Change, Start, Verb, WorkError};
+use coflight_contract::CommitSha;
 
 /// The metadata key an issue records under what a run last brought it to.
 const BROUGHT_KEY: &str = "coflight.branch_state";

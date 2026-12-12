@@ -766,8 +766,8 @@ mod tests {
     use super::*;
     use crate::agent_cli::Sessions;
     use crate::agent_cli::tests::{CLAUDE_ID, in_claude_code, in_codex, outside};
-    use crate::git::CommitSha;
     use crate::snapshot::{KEY, ScopesFrom};
+    use coflight_contract::CommitSha;
 
     /// A `multica` that answers `issue timeline <id>` with `timeline-<id>.json`, or none, unless
     /// `unreadable-<id>` is there, posts a comment by saving its content in `posted-<n>`, and
@@ -808,7 +808,7 @@ esac
     fn snapshot(scopes: &[(&str, i64)]) -> Snapshot {
         Snapshot {
             published_at: at(0),
-            base: CommitSha::from_hex(&"a".repeat(40)),
+            base: CommitSha::parse(&"a".repeat(40)).expect("a full hash"),
             scopes: scopes
                 .iter()
                 .map(|(name, minute)| (scope(name), at(*minute)))

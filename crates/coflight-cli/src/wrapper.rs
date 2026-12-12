@@ -18,11 +18,12 @@ use coflight_multica::{IssueId, Multica, MulticaError, ProjectResource, Reposito
 
 use crate::base_branch::{BaseBranch, BaseBranchError};
 use crate::base_commit::{Base, BaseError};
-use crate::git::{CommitSha, Git, GitError};
+use crate::git::{Git, GitError};
 use crate::issue_branch::{self, BranchError};
 use crate::issue_comment;
 use crate::setup::{self, SetupError};
 use crate::timeout::Failed;
+use coflight_contract::CommitSha;
 
 /// The command beside the wrapper that the agent's commands and hooks run.
 const COFLIGHT: &str = "coflight";

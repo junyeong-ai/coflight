@@ -9,8 +9,9 @@ use coflight_multica::{Multica, RunContext, RunIssue};
 use serde_json::{Map, Value, json};
 
 use super::{AGENT_CLI_SETTINGS, AgentCliSetting, NEW_COMMENTS_HOOK, Prepared, Refusal};
-use crate::git::{CommitSha, Git};
+use crate::git::Git;
 use crate::hidden;
+use coflight_contract::CommitSha;
 
 /// The agent CLI, found on the daemon's `PATH`. The wrapper's own name differs, so it never finds
 /// itself.
@@ -872,7 +873,8 @@ esac
         fs::write(&settings, base_settings).unwrap();
         git(repo, &["init", "-q"]);
         commit_all(repo, "base");
-        let base = CommitSha::from_hex(git(repo, &["rev-parse", "HEAD"]).trim());
+        let base = CommitSha::parse(git(repo, &["rev-parse", "HEAD"]).trim())
+            .expect("git prints HEAD's full hash");
         let checkout = Git::discover(repo).unwrap();
         let refused = |path: &str| {
             matches!(

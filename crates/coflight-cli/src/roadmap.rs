@@ -28,7 +28,7 @@ use jiff::Timestamp;
 use crate::agent_cli::RanIn;
 use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
 use crate::brief;
-use crate::git::{CommitSha, Git, GitError};
+use crate::git::{Git, GitError};
 use crate::issue_branch;
 use crate::issue_comment;
 use crate::issue_status::{self, Keep, Left};
@@ -38,6 +38,7 @@ use crate::planned_scopes::{self, DeclareError};
 use crate::publish::{self, PublishError, Reads};
 use crate::snapshot::Scope;
 use crate::timeout::Failed;
+use coflight_contract::CommitSha;
 
 /// The metadata key an item issue records its item's key under.
 pub(crate) const ITEM_KEY: &str = "coflight.roadmap_item";

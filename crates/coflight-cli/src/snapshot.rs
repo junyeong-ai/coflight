@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::agent_cli::{RanIn, Sessions};
-use crate::git::CommitSha;
+use coflight_contract::CommitSha;
 
 /// The metadata key an issue keeps its snapshot under.
 pub(crate) const KEY: &str = "coflight.snapshot";
@@ -239,7 +239,7 @@ mod tests {
     fn snapshot() -> Snapshot {
         Snapshot {
             published_at: at("2026-12-04T10:00:00Z"),
-            base: CommitSha::from_hex(&"a".repeat(40)),
+            base: CommitSha::parse(&"a".repeat(40)).expect("a full hash"),
             scopes: [(Scope("api:orders".to_owned()), at("2026-12-04T09:00:00Z"))].into(),
             scopes_from: ScopesFrom::Command,
             sessions: Sessions::default(),

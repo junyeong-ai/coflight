@@ -3,7 +3,8 @@
 use coflight_contract::{ContractError, RepoContract};
 
 use crate::base_branch::BaseBranch;
-use crate::git::{CommitSha, Git, GitError};
+use crate::git::{Git, GitError};
+use coflight_contract::CommitSha;
 
 /// The commit HEAD's branch started from on the base branch, and the repository contract there.
 /// A branch's own changes to `coflight.toml` widen nothing until they reach the base branch.

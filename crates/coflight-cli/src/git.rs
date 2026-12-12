@@ -1,13 +1,11 @@
 //! Every git call Coflight makes, each within a time limit.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-
 use crate::output;
+use coflight_contract::CommitSha;
 use coflight_multica::RepositoryIdentity;
 use coflight_process::{Captured, output_within};
 
@@ -28,54 +26,6 @@ pub(crate) enum Standing {
     Behind,
     /// Each holds commits the other lacks.
     Diverged,
-}
-
-/// A commit's full hash.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CommitSha(String);
-
-impl CommitSha {
-    /// The first twelve characters, enough to tell commits of one repository apart.
-    pub(crate) fn short(&self) -> &str {
-        &self.0[..self.0.len().min(12)]
-    }
-
-    /// The full hash `text` holds, SHA-1 or SHA-256 in lowercase hexadecimal, as Coflight
-    /// records one where git does not.
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        (matches!(text.len(), 40 | 64)
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
-        .then(|| Self(text.to_owned()))
-    }
-}
-
-#[cfg(test)]
-impl CommitSha {
-    pub(crate) fn from_hex(hex: &str) -> Self {
-        Self(hex.to_owned())
-    }
-}
-
-impl fmt::Display for CommitSha {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Serialize for CommitSha {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for CommitSha {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text)
-            .ok_or_else(|| de::Error::custom(format!("`{text}` is not a full commit hash")))
-    }
 }
 
 /// Why a `git` call gave no answer Coflight can use.
@@ -175,7 +125,7 @@ impl Git {
         commit: &CommitSha,
         path: &str,
     ) -> Result<Option<String>, GitError> {
-        let listed = ["ls-tree", "--name-only", "-z", &commit.0, "--", path];
+        let listed = ["ls-tree", "--name-only", "-z", commit.as_ref(), "--", path];
         if self.success(&listed)?.stdout.is_empty() {
             return Ok(None);
         }
@@ -423,7 +373,7 @@ impl Git {
         let index = self.index_copy()?;
         let mut paths = listed_paths(&self.success_in(
             index.path(),
-            &["diff", "--name-only", "--no-renames", "-z", &base.0],
+            &["diff", "--name-only", "--no-renames", "-z", base.as_ref()],
         )?);
         paths.extend(listed_paths(&self.success_in(
             index.path(),
@@ -556,14 +506,10 @@ fn text(args: &[&str], output: Output) -> Result<String, GitError> {
 
 fn sha(args: &[&str], output: Output) -> Result<CommitSha, GitError> {
     let printed = text(args, output)?;
-    let sha = printed.trim();
-    if sha.is_empty() || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(GitError::Output {
-            command: args.join(" "),
-            reason: format!("printed {printed:?}, which is not a commit hash"),
-        });
-    }
-    Ok(CommitSha(sha.to_owned()))
+    CommitSha::parse(printed.trim()).ok_or_else(|| GitError::Output {
+        command: args.join(" "),
+        reason: format!("printed {printed:?}, which is not a full commit hash"),
+    })
 }
 
 #[cfg(test)]
@@ -697,7 +643,8 @@ mod tests {
 
     /// The commit `dir`'s checkout is at.
     fn head(dir: &Path) -> CommitSha {
-        CommitSha::from_hex(git_output(dir, &["rev-parse", "HEAD"]).trim())
+        CommitSha::parse(git_output(dir, &["rev-parse", "HEAD"]).trim())
+            .expect("git prints HEAD's full hash")
     }
 
     fn git_output(dir: &Path, args: &[&str]) -> String {

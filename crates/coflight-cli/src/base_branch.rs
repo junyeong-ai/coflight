@@ -8,7 +8,8 @@ use coflight_multica::{
     RepositoryIdentity,
 };
 
-use crate::git::{CommitSha, Git, GitError};
+use crate::git::{Git, GitError};
+use coflight_contract::CommitSha;
 
 /// Which branch is the base branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
