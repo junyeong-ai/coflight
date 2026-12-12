@@ -194,12 +194,8 @@ pub(crate) fn gather(multica: &Multica, projects: Projects) -> Result<WorkInFlig
 
 /// Whether `issue`'s work is under way, as [`Tracked::under_way`] says.
 fn under_way(issue: &Issue, catalog: &StatusCatalog) -> bool {
-    catalog.category(&issue.status) != Some(&StatusCategory::Unstarted) || records_branch(issue)
-}
-
-/// Whether `issue` records a branch. A record that cannot be read is a record all the same.
-fn records_branch(issue: &Issue) -> bool {
-    !matches!(issue_branch::recorded(issue), Ok(None))
+    catalog.category(&issue.status) != Some(&StatusCategory::Unstarted)
+        || issue_branch::records_one(issue)
 }
 
 fn recorded(multica: &Multica, issue: &Issue) -> Recorded {
@@ -410,7 +406,7 @@ impl WorkInFlight {
         let id = &item.issue.id;
         roadmap::item_key(&item.issue).is_some()
             && item.started()
-            && !records_branch(&item.issue)
+            && !issue_branch::records_one(&item.issue)
             && !self
                 .issues()
                 .any(|(_, other)| other.issue.parent.as_ref() == Some(id) && other.under_way)
@@ -505,7 +501,7 @@ impl WorkInFlight {
                 .iter()
                 .filter(|tracked| {
                     roadmap::item_key(&tracked.issue).is_none()
-                        && records_branch(&tracked.issue)
+                        && issue_branch::records_one(&tracked.issue)
                         && self.under_no_item(&tracked.issue)
                 })
                 .count(),

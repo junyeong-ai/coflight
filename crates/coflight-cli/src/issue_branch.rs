@@ -25,6 +25,12 @@ pub(crate) fn recorded(issue: &Issue) -> Result<Option<&str>, BranchError> {
     recorded_text(issue, BRANCH_KEY)
 }
 
+/// Whether `issue` records a branch. A record that cannot be read counts as one: work holds the
+/// issue, and nothing that only an issue with no branch takes is written over it.
+pub(crate) fn records_one(issue: &Issue) -> bool {
+    !matches!(recorded(issue), Ok(None))
+}
+
 /// The repository `issue` records its branch in, or `None` when it records none, as an issue linked
 /// before repositories were recorded does.
 pub(crate) fn recorded_repository(
