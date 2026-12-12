@@ -134,6 +134,13 @@ timeout = "1m"
 - `refs` are other names the repository's tooling knows an item by. Tooling on a branch that knows only
   the plan's slug puts the slug in `refs`, and puts the work under that item with
   `coflight work start --parent <slug>`.
+- `area` names the part of the roadmap an item belongs to, such as a product or a program, as the people
+  following the board know it. Give it from the one place the repository keeps it; Coflight reads no
+  title prefix or scope to find one. It becomes a workspace label of the same name on the item issue and
+  the sub-issues under it ([Put the roadmap on the board](local-sessions.md#put-the-roadmap-on-the-board)).
+- `"ordered": true` says each area's items are listed in the order work takes them, so each item issue
+  records its place in its area, counted from 1. Leave it out where the order is only the order rows were
+  added: a place would state a priority nobody set.
 - The gate passes the command's output to `coflight validate coflight-roadmap-items.v1.schema.json`. It
   checks rules a JSON Schema cannot hold, such as a key listed twice and [`[scopes]` prefixes](#declare-scopes).
   Whether every key received was answered needs the board, so it is not checked.
@@ -147,9 +154,9 @@ timeout = "1m"
   person closes it. An item taken out of the plan because it lost its schedule is `unknown` too.
 
 ```json
-{"version": 1, "items": [
+{"version": 1, "ordered": true, "items": [
   {"state": "planned", "key": "sign-in", "title": "로그인: 이메일로 받은 링크로 로그인할 수 있다",
-   "source": "https://example.com/acme/app/blob/main/ROADMAP.md#sign-in",
+   "area": "계정", "source": "https://example.com/acme/app/blob/main/ROADMAP.md#sign-in",
    "brief": {"background": ["지금은 비밀번호로만 로그인해서, 비밀번호를 잊으면 재설정부터 해야 한다."],
              "goal": ["로그인 화면에서 이메일을 넣으면 받은 링크로 바로 로그인한다."],
              "non_goals": ["비밀번호 로그인은 그대로 둔다."],
