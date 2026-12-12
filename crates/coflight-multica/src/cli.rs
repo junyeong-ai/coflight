@@ -8,8 +8,8 @@ use coflight_process::{Captured, output_within};
 use serde::Deserialize;
 
 use crate::ids::{
-    ActivityId, AgentId, CommentId, DocId, IssueId, IssueKey, IssueNumber, ProjectId, RunId,
-    SquadId, StatusKey, UserId, WorkflowId,
+    ActivityId, AgentId, CommentId, DocId, IssueId, IssueKey, IssueNumber, LabelId, ProjectId,
+    RunId, SquadId, StatusKey, UserId, WorkflowId,
 };
 use crate::repository::RepositoryIdentity;
 use crate::run::RunContext;
@@ -168,6 +168,8 @@ pub struct Issue {
     pub revision: Option<u64>,
     /// Its metadata: what tools record on it by key. Changing it leaves nothing on the timeline.
     pub metadata: BTreeMap<String, MetadataValue>,
+    /// The workspace labels on it. Putting one on or taking one off leaves nothing on the timeline.
+    pub labels: Vec<Named<LabelId>>,
 }
 
 /// A value of an issue's metadata. Multica keeps only these three kinds.
@@ -378,7 +380,8 @@ pub struct IssueRun {
     pub failure: Option<String>,
 }
 
-/// A member, an agent or a squad, by the name Multica shows for it.
+/// A member, an agent, a squad or a label, by the name Multica shows for it. A label's name is
+/// unique in its workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named<Id> {
     /// Its id.
@@ -1075,6 +1078,67 @@ impl Multica {
         self.call(&args, None, None).map(drop)
     }
 
+    /// The workspace's issue labels.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the CLI gave no usable answer.
+    pub fn labels(&self) -> Result<Vec<Named<LabelId>>, MulticaError> {
+        let args = ["label", "list", "--output", "json"];
+        let stdout = self.call(&args, None, None)?.stdout;
+        parse_named(&stdout, LabelId).map_err(|error| error.into_multica(&args))
+    }
+
+    /// Creates the issue label `name` in `color`, a hex colour such as `#3b82f6`. Multica keeps a
+    /// name for one label of the workspace, so it refuses a name in use.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the CLI did not create it, such as a label with the name already.
+    pub fn create_label(&self, name: &str, color: &str) -> Result<Named<LabelId>, MulticaError> {
+        let args = [
+            "label", "create", "--name", name, "--color", color, "--output", "json",
+        ];
+        let stdout = self.call(&args, None, None)?.stdout;
+        parse_label(&stdout).map_err(|error| error.into_multica(&args))
+    }
+
+    /// Puts `label` on `issue`; one on it already stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the CLI did not.
+    pub fn add_label(&self, issue: &IssueId, label: &LabelId) -> Result<(), MulticaError> {
+        let args = [
+            "issue",
+            "label",
+            "add",
+            issue.as_ref(),
+            label.as_ref(),
+            "--output",
+            "json",
+        ];
+        self.call(&args, None, None).map(drop)
+    }
+
+    /// Takes `label` off `issue`; one not on it is off already. The label stays in the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the CLI did not.
+    pub fn remove_label(&self, issue: &IssueId, label: &LabelId) -> Result<(), MulticaError> {
+        let args = [
+            "issue",
+            "label",
+            "remove",
+            issue.as_ref(),
+            label.as_ref(),
+            "--output",
+            "json",
+        ];
+        self.call(&args, None, None).map(drop)
+    }
+
     /// The comments on `issue` written after `since`, replies included, oldest first, at most 2000.
     /// Multica gives when each was written to the second, and counts one written later within the
     /// second `since` names as after it.
@@ -1662,6 +1726,16 @@ fn parse_named<Id>(text: &str, id: fn(String) -> Id) -> Result<Vec<Named<Id>>, P
         .collect())
 }
 
+fn parse_label(text: &str) -> Result<Named<LabelId>, ParseError> {
+    let label: ListedNamed = json(text)?;
+    let id = present(Some(label.id))
+        .ok_or_else(|| ParseError("the label has a blank `id`".to_owned()))?;
+    Ok(Named {
+        id: LabelId(id),
+        name: label.name,
+    })
+}
+
 #[derive(Deserialize)]
 struct ListedProject {
     id: String,
@@ -1745,6 +1819,7 @@ struct ListedIssue {
     revision: Option<u64>,
     #[serde(default)]
     metadata: BTreeMap<String, serde_json::Value>,
+    labels: Option<Vec<ListedNamed>>,
 }
 
 /// The issue at the other end of a wait, as `blocked_by` and `blocking` list it.
@@ -1875,6 +1950,15 @@ fn issue_from(issue: ListedIssue) -> Result<Issue, ParseError> {
         last_activity_at,
         revision: issue.revision,
         metadata,
+        labels: issue
+            .labels
+            .unwrap_or_default()
+            .into_iter()
+            .map(|label| Named {
+                id: LabelId(label.id),
+                name: label.name,
+            })
+            .collect(),
         id: IssueId(id),
         key: IssueKey(key),
         number: IssueNumber(issue.number),
@@ -2327,7 +2411,8 @@ esac
 
     #[test]
     fn an_issue_reads_with_or_without_a_project() {
-        let issue = r#"{"id": "issue-9", "identifier": "APP-12", "number": 12, "title": "Sign-in", "description": "Steps", "status": "todo", "project_id": "project-3", "priority": "none"}"#;
+        let issue = r##"{"id": "issue-9", "identifier": "APP-12", "number": 12, "title": "Sign-in", "description": "Steps", "status": "todo", "project_id": "project-3", "priority": "none",
+            "labels": [{"id": "label-1", "workspace_id": "w1", "name": "Accounts", "color": "#64748b"}]}"##;
         assert_eq!(
             parse_issue(issue),
             Ok(Issue {
@@ -2347,11 +2432,18 @@ esac
                 last_activity_at: None,
                 revision: None,
                 metadata: BTreeMap::new(),
+                labels: vec![Named {
+                    id: LabelId("label-1".to_owned()),
+                    name: "Accounts".to_owned(),
+                }],
             })
         );
-        let bare = r#"{"id": "issue-9", "identifier": "APP-12", "number": 12, "title": "Sign-in", "description": null, "status": "todo", "project_id": null}"#;
+        let bare = r#"{"id": "issue-9", "identifier": "APP-12", "number": 12, "title": "Sign-in", "description": null, "status": "todo", "project_id": null, "labels": null}"#;
         let parsed = parse_issue(bare).unwrap();
-        assert_eq!((parsed.description.as_str(), parsed.project), ("", None));
+        assert_eq!(
+            (parsed.description.as_str(), parsed.project, parsed.labels),
+            ("", None, Vec::new())
+        );
         for blank in [
             r#"{"id": " ", "identifier": "APP-12", "number": 12, "title": "x", "status": "todo"}"#,
             r#"{"id": "issue-9", "identifier": "", "number": 12, "title": "x", "status": "todo"}"#,
@@ -2756,6 +2848,30 @@ esac
                 id: CommentId("c1".to_owned()),
                 revision: 1,
             })
+        );
+    }
+
+    #[test]
+    fn labels_are_read_by_their_ids_and_names_and_a_created_one_without_an_id_is_refused() {
+        let listed = parse_named(
+            r##"[{"id": "label-1", "workspace_id": "w1", "name": "Accounts", "color": "#64748b"}]"##,
+            LabelId,
+        )
+        .unwrap();
+        let created =
+            parse_label(r##"{"id": "label-2", "name": "Billing", "color": "#64748b"}"##).unwrap();
+        assert_eq!(
+            [
+                listed[0].id.as_ref(),
+                listed[0].name.as_str(),
+                created.id.as_ref(),
+                created.name.as_str()
+            ],
+            ["label-1", "Accounts", "label-2", "Billing"]
+        );
+        assert_eq!(
+            parse_label(r#"{"id": " ", "name": "Billing"}"#),
+            Err(ParseError("the label has a blank `id`".to_owned()))
         );
     }
 

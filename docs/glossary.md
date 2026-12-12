@@ -27,6 +27,7 @@ The `Avoid` column lists words that name the same concept and must not appear in
 | 차단 이슈 | blocker | `Blocker` | An issue another one waits on, set by hand (`--blocked-by`) or by an earlier stage among a parent's sub-issues. Multica starts no run of the waiting issue until its blockers are finished or dropped; the wait itself is the blocking relation (차단 관계). | |
 | 기다리는 이슈 | dependent | `Dependent` | An issue that waits on another: the other end of a blocker. | |
 | 타임라인 | timeline | `timeline` | An issue's history in Multica: its comments and activities, each with who did it (`actor_type`, `actor_id`) and when. `multica issue timeline` reads it. | |
+| 라벨 | label | `label`, `LabelId` | A Multica label of a workspace's issues: a name, unique in the workspace, and a colour. Putting one on an issue or taking it off leaves nothing in its timeline. | |
 | 문서 | doc | `Doc`, `DocId` | A Multica doc: a Markdown page of the workspace, not of a project, kept with its revisions. | |
 | 공개 범위 | visibility | `Visibility` | Who can see a Multica project: the whole workspace (`workspace`) or only the members it is shared with (`private`). | |
 | 데몬 | daemon | `daemon` | The Multica process on a machine that takes runs for the runtimes there and starts their commands. | worker |
