@@ -86,7 +86,7 @@ review, waits, lands or is dropped.
 
 | To | Use |
 |---|---|
-| Link the branch's work to an issue | `coflight work start --title <title>` with a brief. With no issue recording the branch, it creates one in the only project that lists the repository; pick one with `--project` when several do. If Multica creates none because an unfinished issue has the same title, link that issue with `--issue` when it is this work, or give another title. An issue with no assignee goes to the member signed in to `multica`, or to `--assignee`; inside a Multica run, only `--assignee` assigns |
+| Link the branch's work to an issue | `coflight work start --title <title>`, with `--parent <item>` for work under a roadmap item, or with `--outside-roadmap` and a brief for work under none. With no issue recording the branch, it creates one in the only project that lists the repository; pick one with `--project` when several do. Given neither `--parent` nor `--outside-roadmap`, it creates none, so work meant for an item never lands outside it. If Multica creates none because an unfinished issue has the same title, link that issue with `--issue` when it is this work, or give another title. An issue with no assignee goes to the member signed in to `multica`, or to `--assignee`; inside a Multica run, only `--assignee` assigns |
 | Start from an existing issue | `coflight work start --issue <key>`. For the next stage of the same work on a new branch, `--rebind` moves the issue's record to this branch |
 | Hand over for review | `coflight work review`. Call it again with `--pull-request <url>` once the pull request is open. When review asks for changes, go back with `coflight work start --message <what was asked>` |
 | Wait on another issue or a person | `coflight work wait --message <what, from whom> [--on <key>]`. To reach a person's inbox, assign the issue to them or mention them in a separate comment; nothing reaches the caller's own inbox |
@@ -266,7 +266,7 @@ repository.
 | Place | Put | Leave out |
 |---|---|---|
 | Title (`start --title`, an item's `title`) | A sentence saying what changes once the work is done, telling it apart from other work in the project. A repository with several areas puts the area before an item's title (`결제: …`) | Branch names, commit type prefixes, plan slugs |
-| Description of the work (`start --description`, the brief flags) | Work under a roadmap item (`--parent`): one or two sentences of why, with `--description`. Work with no item: this is the only place the board explains it, so pass a brief field by field instead (`--background`, `--goal`, `--non-goal`, `--impact`, `--acceptance-criterion`, once per entry) | The spec in the source: two copies drift. Paths and addresses of files only on the work branch. Values Coflight adds itself, such as planned scopes |
+| Description of the work (`start --description`, the brief flags) | Work under a roadmap item (`--parent`): one or two sentences of why, with `--description`. Work with no item (`--outside-roadmap`): this is the only place the board explains it, so pass a brief field by field instead (`--background`, `--goal`, `--non-goal`, `--impact`, `--acceptance-criterion`, once per entry) | The spec in the source: two copies drift. Paths and addresses of files only on the work branch. Values Coflight adds itself, such as planned scopes |
 | An item's brief (`brief`) | A list per field. Coflight puts the source link (`source`) at the top of the description; with no brief, it puts only a placeholder | The spec agents follow (technical conditions, file paths). Schedule, assignee, progress and waits, which Multica's due date and assignee, comments and blocking relations hold |
 | Comment (`--message`, a branch fact's `message`, `--commit`) | At most one per verb call. The message is the comment's first line, the only part inboxes and notifications show: the one line a person needs then (what review found, what waits on whom, what landing changed, what comes next), with the commit at that point | Progress that changes every pass: each change adds a comment and buries the inbox and the timeline. Words that need the code to make sense (finding grades, file paths, identifiers) |
 | Status | The verbs move it ([How the status moves](#how-the-status-moves)) | |
@@ -412,6 +412,9 @@ whole output.
   nothing.
 - A `work` verb called again with the same values writes nothing new, so tooling may call the verb that
   fits now on every pass.
+- `coflight work start` creates an issue only when given `--parent <item>` or `--outside-roadmap`; with
+  neither, it writes nothing and fails. Linking an issue with `--issue`, or calling again on a branch an
+  issue records, needs neither. Both together, or either beside `--issue`, are wrong arguments.
 - `coflight publish --hook` is what a git hook calls on every commit, merge and rewrite. It prints nothing
   on standard output, writes one line to standard error for a failure, and always exits 0; a branch no
   issue records is no failure.

@@ -581,14 +581,16 @@ pub struct WorkArgs {
 #[derive(Debug, clap::Subcommand)]
 enum WorkVerb {
     /// The work is under way: link the branch to an issue, creating it when none records the
-    /// branch, and keep it in `in_progress`. When that issue has no assignee, it is assigned to the
-    /// member --assignee names, or else to the member `multica` is signed in as, except in a
-    /// Multica run; the issue of a roadmap item it goes under is not assigned. Called again, it
-    /// links the same issue. Multica creates
-    /// no issue while an unfinished one of the same project and the same parent, or with no parent
-    /// like it, has the same title, and names that one, which --issue links. An issue it creates is noted in the git common directory under
-    /// `coflight/work-start/` until it records the branch, so that a call stopped in between is
-    /// finished by the next one.
+    /// branch, and keep it in `in_progress`. An issue it creates goes under the roadmap item
+    /// --parent names or, with --outside-roadmap, under none; a call that would create one with
+    /// neither is refused before it writes anything. When that issue has no assignee, it is
+    /// assigned to the member --assignee names, or else to the member `multica` is signed in as,
+    /// except in a Multica run; the issue of a roadmap item it goes under is not assigned. Called
+    /// again, it links the same issue. Multica creates no issue while an unfinished one of the
+    /// same project and the same parent, or with no parent like it, has the same title, and names
+    /// that one, which --issue links. An issue it creates is noted in the git common directory
+    /// under `coflight/work-start/` until it records the branch, so that a call stopped in
+    /// between is finished by the next one.
     Start {
         /// The issue to link when none records the branch, by key or id.
         #[arg(long, value_name = "KEY")]
@@ -623,6 +625,12 @@ enum WorkVerb {
         /// project, or one an earlier call created on the branch and not under it, is refused.
         #[arg(long, value_name = "ITEM", conflicts_with = "issue")]
         parent: Option<String>,
+        /// The work belongs to no roadmap item. Creating an issue needs this or --parent, so that
+        /// work meant for an item is never left outside it for a forgotten --parent. It changes
+        /// nothing on an issue the call does not create; like --parent, it is refused with --issue,
+        /// since the issue named has its place already.
+        #[arg(long, conflicts_with_all = ["parent", "issue"])]
+        outside_roadmap: bool,
         /// The first line of its comment, for the people following the issue, such as what a
         /// review asked to change.
         #[arg(long, value_name = "LINE", value_parser = one_line)]
@@ -754,6 +762,7 @@ impl WorkArgs {
                 project,
                 assignee,
                 parent,
+                outside_roadmap,
                 message,
             } => (
                 work::Verb::Start(work::Start {
@@ -767,6 +776,7 @@ impl WorkArgs {
                     project: project.clone(),
                     assignee: assignee.clone(),
                     parent: parent.clone(),
+                    outside_roadmap: *outside_roadmap,
                 }),
                 message.clone(),
             ),
@@ -995,14 +1005,18 @@ mod tests {
         work: WorkArgs,
     }
 
-    fn started(args: &[&str]) -> Result<Option<String>, clap::error::ErrorKind> {
+    fn start(args: &[&str]) -> Result<work::Start, clap::error::ErrorKind> {
         use clap::Parser as _;
         let parsed =
             Work::try_parse_from(["coflight"].iter().chain(args)).map_err(|error| error.kind())?;
         let work::Verb::Start(start) = parsed.work.call(None).verb else {
             panic!("not start");
         };
-        Ok(start.description)
+        Ok(start)
+    }
+
+    fn started(args: &[&str]) -> Result<Option<String>, clap::error::ErrorKind> {
+        start(args).map(|start| start.description)
     }
 
     #[test]
@@ -1080,6 +1094,25 @@ mod tests {
             started(&[&brief[..], &["--non-goal", "Passwords\nstay."]].concat()),
             Err(clap::error::ErrorKind::ValueValidation)
         );
+    }
+
+    #[test]
+    fn work_start_takes_outside_roadmap_in_place_of_parent_and_refuses_it_beside_parent_or_issue() {
+        let outside = start(&["start", "--title", "Sign-in", "--outside-roadmap"]).unwrap();
+        assert!(outside.outside_roadmap && outside.parent.is_none());
+        let under = start(&["start", "--title", "Sign-in", "--parent", "sign-in"]).unwrap();
+        assert!(!under.outside_roadmap && under.parent.as_deref() == Some("sign-in"));
+        assert!(!start(&["start"]).unwrap().outside_roadmap);
+        for refused in [
+            &["start", "--outside-roadmap", "--parent", "sign-in"][..],
+            &["start", "--issue", "APP-12", "--outside-roadmap"],
+        ] {
+            assert_eq!(
+                start(refused).map(drop),
+                Err(clap::error::ErrorKind::ArgumentConflict),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]
