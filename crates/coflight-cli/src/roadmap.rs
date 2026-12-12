@@ -825,7 +825,7 @@ impl Board<'_> {
                 fields,
                 labels: labelling,
             } => {
-                self.label(area_labels, &labelling)?;
+                self.carry_area(area_labels, &issue, &item, &fields, &labelling)?;
                 self.align(&issue, &item, &fields, scopes)?;
                 Ok(Did::Aligned {
                     issue: issue.key,
@@ -845,7 +845,7 @@ impl Board<'_> {
                         .set_status(&issue.id, &StatusKey::todo(), RunStart::Suppressed)?;
                 }
                 self.multica.delete_metadata(&issue.id, LEFT_KEY)?;
-                self.label(area_labels, &labelling)?;
+                self.carry_area(area_labels, &issue, &item, &fields, &labelling)?;
                 self.align(&issue, &item, &fields, scopes)?;
                 Ok(Did::Returned {
                     issue: issue.key,
@@ -940,7 +940,7 @@ impl Board<'_> {
                 taken: None,
             }
         };
-        self.label(area_labels, &labelling)?;
+        self.carry_area(area_labels, &issue, item, &fields, &labelling)?;
         self.align(&issue, item, &fields, scopes)?;
         Ok(if adopted {
             Did::Adopted {
@@ -981,29 +981,42 @@ impl Board<'_> {
         })
     }
 
-    /// Takes the label of the area the item left off the issues `labelling` names, and puts the
-    /// label of its area, found or created among `area_labels`, on the others. It goes before the
-    /// area is recorded, so that a run stopped in between still knows the area the item left.
-    fn label(
+    /// Takes the label of the area the item left off the issues `labelling` names, records the
+    /// item's area on `issue` when `fields` says it differs, and only then puts the label of its
+    /// area, found or created among `area_labels`, on the issues lacking it. So the area recorded
+    /// names every area label a run put, wherever a run stopped, and the next one takes it off
+    /// when the area moves again. A sub-issue moved here from another item, or one finished while
+    /// the area moved and reopened later, may still carry another area's label: only the labels
+    /// of the area recorded and the item's area are Coflight's to change.
+    fn carry_area(
         &self,
         area_labels: &mut AreaLabels<'_>,
+        issue: &Issue,
+        item: &PlannedItem,
+        fields: &[Field],
         labelling: &Labelling,
     ) -> Result<(), MulticaError> {
         if let Some((_, carrying)) = &labelling.taken {
-            for (issue, label) in carrying {
-                self.multica.remove_label(&issue.id, label)?;
+            for (carrier, label) in carrying {
+                self.multica.remove_label(&carrier.id, label)?;
+            }
+        }
+        if fields.contains(&Field::Area) {
+            match &item.area {
+                Some(area) => self.multica.set_metadata(&issue.id, AREA_KEY, area)?,
+                None => self.multica.delete_metadata(&issue.id, AREA_KEY)?,
             }
         }
         if let Some((area, lacking)) = &labelling.put {
             let label = area_labels.of(area)?;
-            for issue in lacking {
-                self.multica.add_label(&issue.id, &label)?;
+            for unlabelled in lacking {
+                self.multica.add_label(&unlabelled.id, &label)?;
             }
         }
         Ok(())
     }
 
-    /// Writes `fields` of `item` on `issue`.
+    /// Writes `fields` of `item` on `issue`, but its area, which [`Board::carry_area`] records.
     fn align(
         &self,
         issue: &Issue,
@@ -1037,12 +1050,6 @@ impl Board<'_> {
                 scopes.cloned().unwrap_or_default(),
                 self.now,
             )?;
-        }
-        if fields.contains(&Field::Area) {
-            match &item.area {
-                Some(area) => self.multica.set_metadata(&issue.id, AREA_KEY, area)?,
-                None => self.multica.delete_metadata(&issue.id, AREA_KEY)?,
-            }
         }
         if fields.contains(&Field::Place) {
             match self.places.get(&item.key) {
@@ -1952,8 +1959,8 @@ mod tests {
             (vec!["Accounts".to_owned()], 2)
         );
 
-        // A create refused for another reason fails the item, whose issue then records no area, so
-        // the next run puts both right.
+        // A create refused for another reason fails the item, whose issue records its area before
+        // any label of it goes on, so the next run puts on the label it lacks.
         fs::write(board.root.path().join("refuse-label"), "").unwrap();
         items(
             &board,
@@ -1975,12 +1982,40 @@ mod tests {
                 board.read(21, "meta-coflight.roadmap_area"),
                 board.labels(21)
             ),
-            (None, Vec::<String>::new())
+            (Some("Billing".to_owned()), Vec::<String>::new())
         );
         assert_eq!(
             said(&board),
-            "`sign-in`: APP-20 is as the item says.\n`export`: brought the area of APP-21 to the item and put the label `Billing` on APP-21.\n"
+            "`sign-in`: APP-20 is as the item says.\n`export`: put the label `Billing` on APP-21.\n"
         );
+    }
+
+    #[test]
+    fn an_area_s_label_goes_on_only_once_its_area_is_recorded_so_an_area_moved_back_leaves_no_other()
+     {
+        let board = Board::new();
+        declared(&board);
+        items(&board, &json!([in_area("sign-in", "Sign-in", "Accounts")]));
+        said(&board);
+
+        // The area's write is refused after the old label came off, before the new one went on.
+        fs::write(board.root.path().join("refuse-metadata"), "").unwrap();
+        items(&board, &json!([in_area("sign-in", "Sign-in", "Billing")]));
+        assert_eq!(kept(&board, false).unwrap().failed(), 1);
+        assert_eq!(
+            (
+                board.read(20, "meta-coflight.roadmap_area"),
+                board.labels(20)
+            ),
+            (Some("Accounts".to_owned()), Vec::<String>::new())
+        );
+
+        items(&board, &json!([in_area("sign-in", "Sign-in", "Accounts")]));
+        assert_eq!(
+            said(&board),
+            "`sign-in`: put the label `Accounts` on APP-20.\n"
+        );
+        assert_eq!(board.labels(20), ["Accounts"]);
     }
 
     #[test]
