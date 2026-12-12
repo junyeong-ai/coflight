@@ -14,6 +14,10 @@ pub struct RoadmapItems {
     /// The format version. This version of Coflight reads `1`.
     #[schemars(extend("const" = RoadmapItems::VERSION))]
     pub version: i64,
+    /// Whether, within an area, the planned items are listed in the order work takes them, so the
+    /// first not started is the next. Absent or `false`, their order says nothing.
+    #[serde(default)]
+    pub ordered: bool,
     /// One entry per key.
     pub items: Vec<RoadmapItem>,
 }
@@ -71,6 +75,11 @@ pub struct PlannedItem {
     /// changes, in words that need no code to follow.
     #[schemars(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))]
     pub title: String,
+    /// The area of the roadmap it belongs to, such as a product or a program, in one line, by the
+    /// name the people following the board know it by. Its issue and the sub-issues under it carry
+    /// a workspace label of that name. Absent, it belongs to none.
+    #[schemars(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))]
+    pub area: Option<String>,
     /// The `http` or `https` URL of where the roadmap keeps it, which its issue links to as the
     /// place to change it.
     #[schemars(regex(pattern = r"^https?://\S+$"))]
@@ -280,6 +289,13 @@ impl PlannedItem {
                 format!("`{key}` has a title that is blank or more than one line"),
             ));
         }
+        if self.area.as_deref().is_some_and(|area| !is_line(area)) {
+            problems.push(entry.problem(
+                Rule::BlankOrMultiline,
+                vec![at.field("area")],
+                format!("`{key}` has an area that is blank or more than one line"),
+            ));
+        }
         if !is_http_url(&self.source) {
             problems.push(entry.problem(
                 Rule::NotHttpUrl,
@@ -462,9 +478,9 @@ mod tests {
     #[test]
     fn items_are_told_apart_by_their_state_and_planned_ones_keep_what_their_issues_show() {
         let items = RoadmapItems::parse(
-            r#"{"version": 1, "items": [
+            r#"{"version": 1, "ordered": true, "items": [
                 {"state": "planned", "key": "sign-in", "title": "Sign-in", "source": "https://example.com/roadmap.md#sign-in",
-                 "scopes": ["api:auth"], "refs": ["plan-auth"]},
+                 "area": "Accounts", "scopes": ["api:auth"], "refs": ["plan-auth"]},
                 {"state": "planned", "key": "reset", "title": "Reset", "source": "https://example.com/roadmap.md#reset"},
                 {"state": "done", "key": "export", "reason": "[#12](https://example.com/pr/12) landed it."},
                 {"state": "dropped", "key": "import"},
@@ -487,9 +503,16 @@ mod tests {
                 }
             ]
         );
-        let RoadmapItem::Planned(reset) = &items.items[1] else {
-            panic!("{:?}", items.items[1]);
+        let (RoadmapItem::Planned(sign_in), RoadmapItem::Planned(reset)) =
+            (&items.items[0], &items.items[1])
+        else {
+            panic!("{:?}", &items.items[..2]);
         };
+        assert!(items.ordered);
+        assert_eq!(
+            (sign_in.area.as_deref(), reset.area.as_deref()),
+            (Some("Accounts"), None)
+        );
         assert_eq!(
             (reset.brief.as_ref(), reset.scopes.len(), reset.refs.len()),
             (None, 0, 0)
@@ -549,7 +572,7 @@ mod tests {
     fn items_that_break_the_format_are_refused_together_and_an_unknown_field_alone() {
         let Err(RoadmapItemsError::Invalid(problems)) = RoadmapItems::parse(
             r#"{"version": 1, "items": [
-                {"state": "planned", "key": "sign in", "title": " ", "source": "ftp://example.com", "scopes": ["api: auth"], "refs": [""]},
+                {"state": "planned", "key": "sign in", "title": " ", "area": "Two\nlines", "source": "ftp://example.com", "scopes": ["api: auth"], "refs": [""]},
                 {"state": "done", "key": "export"},
                 {"state": "dropped", "key": "export"},
                 {"state": "done", "key": "audit", "reason": " "},
@@ -563,6 +586,7 @@ mod tests {
             [
                 "the key \"sign in\" is empty or holds whitespace",
                 "`sign in` has a title that is blank or more than one line",
+                "`sign in` has an area that is blank or more than one line",
                 "`sign in` has the source \"ftp://example.com\", which is not an http or https URL",
                 "`sign in` has the scope \"api: auth\", which is empty or holds whitespace",
                 "`sign in` has the ref \"\", which is empty or holds whitespace",

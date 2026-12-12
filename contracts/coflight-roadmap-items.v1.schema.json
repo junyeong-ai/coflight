@@ -70,6 +70,14 @@
           "additionalProperties": false,
           "description": "The roadmap plans it: its issue is created, or brought to it while the issue records no\nbranch.",
           "properties": {
+            "area": {
+              "description": "The area of the roadmap it belongs to, such as a product or a program, in one line, by the\nname the people following the board know it by. Its issue and the sub-issues under it carry\na workspace label of that name. Absent, it belongs to none.",
+              "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "brief": {
               "anyOf": [
                 {
@@ -216,6 +224,11 @@
         "$ref": "#/$defs/RoadmapItem"
       },
       "type": "array"
+    },
+    "ordered": {
+      "default": false,
+      "description": "Whether, within an area, the planned items are listed in the order work takes them, so the\nfirst not started is the next. Absent or `false`, their order says nothing.",
+      "type": "boolean"
     },
     "version": {
       "const": 1,
