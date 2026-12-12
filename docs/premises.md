@@ -59,8 +59,13 @@ Not checked:
 | Issue numbers | source v0.14.1 | code | The transaction that creates an issue raises the workspace's counter to number it (`IncrementIssueCounter`), so numbers are unique within a workspace and the issue created first has the lower one. `identifier` is the workspace's prefix and that number, and both single and list responses give `number` |
 | Issue lists | source v0.14.0, dev v0.14.1 | code, run | `issue list` without `--project` gives the issues of every project and those in no project, 100 per page, each with `project_id`, `status_category`, assignee, `blocked_by`, `last_activity_at` and `revision`. A comma-separated `--status` holds only those statuses' issues, and a guest gets only the issues of the projects they belong to |
 | Priority and dates | source v0.13.0+51 | code | An issue has `priority`, `start_date`, `due_date`, a board order (`position`) and labels, and `issue list` filters and sorts by them |
-| Labels | dev v0.14.1 | run | A label's name is unique in a workspace: creating one with a name in use fails as a conflict. `multica issue label add` and `remove` take the label's id, and neither fails when the label is already on, or already off, the issue. `issue get` and `issue list` give an issue's labels with their names, and attaching or removing one leaves no entry in its timeline. Deleting a label takes it off every issue that carried it |
+| Labels | dev v0.14.1 | run | A label's name is unique in a workspace: creating one with a name in use fails as a conflict, names that differ only in the case of ASCII letters being one name, and creating one drops whitespace at either end of its name. `multica issue label add` and `remove` take the label's id, and neither fails when the label is already on, or already off, the issue. `issue get` and `issue list` give an issue's labels with their names, and attaching or removing one leaves no entry in its timeline. Deleting a label takes it off every issue that carried it |
 | Project descriptions | source v0.14.0 | code | A project's description goes into the brief of every agent run in that project |
+
+Not checked:
+
+- Whether a label's name is compared without case beyond ASCII letters, as Coflight compares it, in Unicode
+  lower case.
 
 ### Issue metadata
 

@@ -105,6 +105,11 @@
           "type": "string"
         },
         {
+          "const": "surrounding_whitespace",
+          "description": "Text that names something begins or ends with whitespace, which Multica drops from a label's\nname, such as an area.",
+          "type": "string"
+        },
+        {
           "const": "not_http_url",
           "description": "A URL is not an `http` or `https` one.",
           "type": "string"
