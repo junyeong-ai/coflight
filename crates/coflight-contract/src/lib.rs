@@ -24,5 +24,5 @@ pub use repo_contract::{
 pub use roadmap::{Brief, BriefField, PlannedItem, RoadmapItem, RoadmapItems, RoadmapItemsError};
 pub use schemas::{ContractSchema, schemas};
 pub use validation_report::{ValidationOutcome, ValidationReport};
-pub use values::{Run, ScopePrefix, Timeout, WritablePath};
+pub use values::{CommitSha, Run, ScopePrefix, Timeout, WritablePath};
 pub use work_report::{LeftReason, WorkOutcome, WorkReport, WorkSkip, WorkedIssue};

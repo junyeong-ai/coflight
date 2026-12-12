@@ -1,10 +1,11 @@
 //! Values with their own rules, checked as they are read so an error carries its location.
 
 use std::borrow::Cow;
+use std::fmt;
 
 use jiff::SignedDuration;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer};
 
 /// A time in RFC 3339, as `jiff` writes a timestamp: a date, a time with optional fractional
 /// seconds and an offset. `format: date-time` alone describes a value without a validator having to
@@ -210,6 +211,71 @@ impl JsonSchema for WritablePath {
             "pattern": "^(~/|/).",
             "description": "A directory or file from the home directory (`~/`) or the root (`/`), with `/` between its components. Not the home directory or the root themselves, no `*`, `?` or `[`, and no empty, `.` or `..` component.",
             "examples": ["~/.cargo/registry", "~/Library/pnpm/store"]
+        })
+    }
+}
+
+/// A commit's full hash: SHA-1 or SHA-256 in lowercase hexadecimal, as git prints one. A shortened
+/// hash or a revision such as `HEAD` names a different commit as the repository changes, so neither
+/// is one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct CommitSha(String);
+
+impl CommitSha {
+    /// The full hash `text` holds, or `None` when it holds anything else.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        (matches!(text.len(), 40 | 64)
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+        .then(|| Self(text.to_owned()))
+    }
+
+    /// The first twelve characters, enough to tell commits of one repository apart.
+    #[must_use]
+    pub fn short(&self) -> &str {
+        &self.0[..12]
+    }
+}
+
+impl TryFrom<String> for CommitSha {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value).ok_or_else(|| format!("`{value}` is not a full commit hash"))
+    }
+}
+
+impl AsRef<str> for CommitSha {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for CommitSha {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for CommitSha {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl JsonSchema for CommitSha {
+    fn schema_name() -> Cow<'static, str> {
+        "CommitSha".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+            "description": "A commit's full hash: 40 or 64 lowercase hexadecimal digits, as git prints one."
         })
     }
 }

@@ -598,7 +598,8 @@ mod tests {
                         name: "main".to_owned(),
                         unfollowed: None,
                     },
-                    commit: crate::git::CommitSha::from_hex("0123"),
+                    commit: coflight_contract::CommitSha::parse(&"0".repeat(40))
+                        .expect("a full hash"),
                     contract: Some(
                         coflight_contract::RepoContract::parse(
                             "version = 0\n[[writable]]\npath = \"~/.cache/tool\"\n",
