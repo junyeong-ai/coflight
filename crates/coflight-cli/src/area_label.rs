@@ -25,7 +25,8 @@ impl<'a> AreaLabels<'a> {
 
     /// The label of `area`: the workspace's label named exactly it, created in [`COLOR`] when the
     /// workspace has none. When the create is refused, the labels are listed again, so a label
-    /// another created first with the name is the one.
+    /// another created first with the name is the one; the refusal is what fails when no such label
+    /// is found, or the labels cannot be listed again.
     pub(crate) fn of(&mut self, area: &str) -> Result<LabelId, MulticaError> {
         let listed = match &mut self.listed {
             Some(listed) => listed,
@@ -41,7 +42,10 @@ impl<'a> AreaLabels<'a> {
                 Ok(id)
             }
             Err(refused) => {
-                let listed = self.listed.insert(self.multica.labels()?);
+                let Ok(relisted) = self.multica.labels() else {
+                    return Err(refused);
+                };
+                let listed = self.listed.insert(relisted);
                 named(listed, area)
                     .map(|label| label.id.clone())
                     .ok_or(refused)

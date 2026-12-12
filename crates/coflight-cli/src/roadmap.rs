@@ -9,7 +9,6 @@
 //! workspace label on the issue and the unfinished sub-issues under it ([`area_label`]). A run
 //! writes only what changed.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
@@ -330,6 +329,19 @@ pub(crate) fn run(
     let tracked = tracked(reads.recording());
     let items = listed(git, command, branch, &head, tracked.keys())?;
     let scopes = checked(&items, &tracked, contract.scopes.as_ref())?;
+    let areas_shown = items
+        .items
+        .iter()
+        .any(|item| matches!(item, RoadmapItem::Planned(planned) if planned.area.is_some()))
+        || tracked
+            .values()
+            .flatten()
+            .any(|issue| area_of(issue).is_some());
+    let unfinished = if areas_shown {
+        multica.issues(IssueScope::Workspace, &reads.catalog().unfinished())?
+    } else {
+        Vec::new()
+    };
     let board = Board {
         places: places(&items),
         multica,
@@ -341,7 +353,7 @@ pub(crate) fn run(
             .map(|listed| listed.id.clone())
             .collect(),
         project,
-        unfinished: OnceCell::new(),
+        unfinished,
         now,
     };
     let mut steps = Vec::new();
@@ -555,8 +567,9 @@ struct Board<'a> {
     project: Project,
     /// The place of each planned item in its area, by its key, when the roadmap is ordered.
     places: BTreeMap<String, u32>,
-    /// The workspace's unfinished issues, listed once when an item's labels first need them.
-    unfinished: OnceCell<Vec<Issue>>,
+    /// The workspace's unfinished issues, among which an item issue's sub-issues are found: read
+    /// once, before anything is written, and only where an item gives an area or an issue records one.
+    unfinished: Vec<Issue>,
     now: Timestamp,
 }
 
@@ -575,7 +588,7 @@ impl Board<'_> {
                     [] => match self.ended(&item.key)? {
                         Some(ended) if self.reopens(&ended) => Step::Return {
                             fields: self.differences(&ended, &item, scopes),
-                            labels: self.labelling(&ended, &item)?,
+                            labels: self.labelling(&ended, &item),
                             issue: ended,
                             item,
                             reopen: true,
@@ -595,14 +608,14 @@ impl Board<'_> {
                     },
                     [issue] if has_left(issue) => Step::Return {
                         fields: self.differences(issue, &item, scopes),
-                        labels: self.labelling(issue, &item)?,
+                        labels: self.labelling(issue, &item),
                         issue: issue.clone(),
                         item,
                         reopen: false,
                     },
                     [issue] => {
                         let fields = self.differences(issue, &item, scopes);
-                        let labels = self.labelling(issue, &item)?;
+                        let labels = self.labelling(issue, &item);
                         if fields.is_empty()
                             && labels.is_empty()
                             && issue_branch::records_one(issue)
@@ -753,14 +766,15 @@ impl Board<'_> {
 
     /// What of the labels of areas `issue`, the issue of `item`, and the unfinished sub-issues
     /// under it ask for, as [`Labelling`] says.
-    fn labelling(&self, issue: &Issue, item: &PlannedItem) -> Result<Labelling, MulticaError> {
+    fn labelling(&self, issue: &Issue, item: &PlannedItem) -> Labelling {
         let area = item.area.as_deref();
         let left = area_of(issue).filter(|recorded| Some(*recorded) != area);
         if area.is_none() && left.is_none() {
-            return Ok(Labelling::default());
+            return Labelling::default();
         }
-        let issues: Vec<Issue> = std::iter::once(issue.clone())
-            .chain(self.unfinished_sub_issues(issue)?)
+        let issues: Vec<Issue> = std::iter::once(issue)
+            .chain(self.unfinished_sub_issues(issue))
+            .cloned()
             .collect();
         let put = area.map(|area| {
             let lacking: Vec<Issue> = issues
@@ -779,29 +793,18 @@ impl Board<'_> {
                 .collect();
             (left.to_owned(), carrying)
         });
-        Ok(Labelling {
+        Labelling {
             put: put.filter(|(_, lacking)| !lacking.is_empty()),
             taken: taken.filter(|(_, carrying)| !carrying.is_empty()),
-        })
+        }
     }
 
-    /// The unfinished sub-issues of `issue`, found among the workspace's unfinished issues, which
-    /// are listed once, when first needed: a sub-issue may be in any project, and one listing
-    /// serves every item.
-    fn unfinished_sub_issues(&self, issue: &Issue) -> Result<Vec<Issue>, MulticaError> {
-        let listed = if let Some(listed) = self.unfinished.get() {
-            listed
-        } else {
-            let read = self
-                .multica
-                .issues(IssueScope::Workspace, &self.catalog.unfinished())?;
-            self.unfinished.get_or_init(|| read)
-        };
-        Ok(listed
+    /// The unfinished sub-issues of `issue`, found among the workspace's unfinished issues: a
+    /// sub-issue may be in any project.
+    fn unfinished_sub_issues(&self, issue: &Issue) -> impl Iterator<Item = &Issue> {
+        self.unfinished
             .iter()
-            .filter(|listed| listed.parent.as_ref() == Some(&issue.id))
-            .cloned()
-            .collect())
+            .filter(move |listed| listed.parent.as_ref() == Some(&issue.id))
     }
 
     /// Does what `step` asks, bringing an issue to its item's planned `scopes` and finding the
@@ -926,7 +929,7 @@ impl Board<'_> {
         let fields = self.differences(&issue, item, scopes);
         // A new issue has no sub-issue yet, so its labels need no listing.
         let labelling = if adopted {
-            self.labelling(&issue, item)?
+            self.labelling(&issue, item)
         } else {
             Labelling {
                 put: item
