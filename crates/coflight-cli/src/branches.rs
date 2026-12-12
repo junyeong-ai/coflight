@@ -702,7 +702,7 @@ mod tests {
                 {"state": "review", "branch": BRANCH, "round": 1, "pull_request": "https://example.com/pr/12"},
                 {"state": "working", "branch": "feature/reset"},
                 {"state": "unknown", "branch": "feature/spike"},
-                {"state": "landed", "branch": "feature/audit", "commit": "4b1c2e9"},
+                {"state": "landed", "branch": "feature/audit", "commit": "4b1c2e9d0a6f3e8b7c5d4a3f2e1b0c9d8e7f6a5b"},
                 {"state": "dropped", "branch": "feature/gone"}
             ]),
         );

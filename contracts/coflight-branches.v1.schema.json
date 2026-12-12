@@ -13,12 +13,15 @@
               "type": "string"
             },
             "commit": {
-              "description": "The commit the line is about.",
-              "pattern": "^\\S+$",
-              "type": [
-                "string",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CommitSha"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The commit the line is about, by its full hash."
             },
             "message": {
               "description": "The first line of its comment, for the people following the issue, such as what a\nreview asked to change.",
@@ -49,12 +52,15 @@
               "type": "string"
             },
             "commit": {
-              "description": "The commit under review.",
-              "pattern": "^\\S+$",
-              "type": [
-                "string",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CommitSha"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The commit under review, by its full hash."
             },
             "message": {
               "description": "The first line of its comment, for the people following the issue, such as what the\nround found or that it approved the work.",
@@ -102,12 +108,15 @@
               "type": "string"
             },
             "commit": {
-              "description": "The commit the line is about.",
-              "pattern": "^\\S+$",
-              "type": [
-                "string",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CommitSha"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The commit the line is about, by its full hash."
             },
             "message": {
               "description": "What it waits on and from whom, in one line, the first line of its comment.",
@@ -145,12 +154,15 @@
               "type": "string"
             },
             "commit": {
-              "description": "The commit that landed it.",
-              "pattern": "^\\S+$",
-              "type": [
-                "string",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CommitSha"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The commit that landed it, by its full hash."
             },
             "message": {
               "description": "The first line of its comment, for the people following the issue, such as what the\nwork changed for them.",
@@ -189,12 +201,15 @@
               "type": "string"
             },
             "commit": {
-              "description": "The commit that records it.",
-              "pattern": "^\\S+$",
-              "type": [
-                "string",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CommitSha"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The commit that records it, by its full hash."
             },
             "message": {
               "description": "The first line of its comment, for the people following the issue, such as why the\nwork was dropped.",
@@ -236,6 +251,11 @@
           "type": "object"
         }
       ]
+    },
+    "CommitSha": {
+      "description": "A commit's full hash: 40 or 64 lowercase hexadecimal digits, as git prints one.",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

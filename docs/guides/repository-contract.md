@@ -176,6 +176,8 @@ timeout = "1m"
 - It answers one `state` per branch received; each `state` moves the issue as the work verb of the same
   name does. `message` is the comment's first line
   ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
+- `commit`, when given, is the commit's full hash as git prints it. A revision such as `HEAD` or a
+  shortened hash names another commit as the repository moves, so the answer is refused.
 - A branch this checkout does not know, or cannot judge, is `unknown`. A missing branch alone is no reason
   for `dropped`.
 - A landed answer is trusted: the repository, which knows the signals, judges landing.
