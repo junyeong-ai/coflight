@@ -4,14 +4,9 @@ Only what has not landed, in order.
 [coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md](../decisions/coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md)
 sets what lies at the center.
 
-## Roadmap areas on the board
-
-Comes first: a person who plans reads the board by area, and a trial with one rests on it.
-[roadmap-areas-on-the-board.md](roadmap-areas-on-the-board.md) weighs it.
-
 ## Board text in English and Korean
 
-Comes next.
+Comes first.
 
 Decided on 2026-12-11. The person said:
 
