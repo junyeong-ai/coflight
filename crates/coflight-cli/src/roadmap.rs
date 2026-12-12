@@ -47,6 +47,29 @@ const REFS_KEY: &str = "coflight.roadmap_refs";
 /// The metadata key an item issue records under when its item left the roadmap without the roadmap
 /// saying it was done: answered `dropped`, or `unknown`.
 const LEFT_KEY: &str = "coflight.roadmap_left";
+/// The metadata key an item issue records its item's area under.
+pub(crate) const AREA_KEY: &str = "coflight.roadmap_area";
+/// The metadata key an item issue records its item's place in its area under, counted from 1, when
+/// the roadmap lists each area's items in the order work takes them.
+pub(crate) const ORDER_KEY: &str = "coflight.roadmap_order";
+
+/// The area `issue`, an item issue, records, if any.
+pub(crate) fn area_of(issue: &Issue) -> Option<&str> {
+    match issue.metadata.get(AREA_KEY) {
+        Some(MetadataValue::String(area)) => Some(area),
+        _ => None,
+    }
+}
+
+/// The place in its area `issue`, an item issue, records, if its roadmap is ordered.
+pub(crate) fn order_of(issue: &Issue) -> Option<u32> {
+    match issue.metadata.get(ORDER_KEY) {
+        Some(MetadataValue::Number(place)) => {
+            place.as_u64().and_then(|place| u32::try_from(place).ok())
+        }
+        _ => None,
+    }
+}
 
 /// What a run is asked.
 #[derive(Debug, Clone, Default)]

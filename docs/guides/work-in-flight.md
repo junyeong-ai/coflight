@@ -20,8 +20,9 @@ coflight work-in-flight --project <project>      # that project only; repeat it 
 The output is in Korean, as everything Coflight posts is, in this order:
 
 1. What waits on a person to decide (`사람이 정할 일`).
-2. Issues waiting on other issues (`다른 이슈를 기다리는 이슈`).
-3. Issues under way, a section per project.
+2. Each project's roadmap by area (`영역별 로드맵`), for a project with an item issue.
+3. Issues waiting on other issues (`다른 이슈를 기다리는 이슈`).
+4. Issues under way, a section per project.
 
 ### What waits on a person
 
@@ -31,6 +32,19 @@ The output is in Korean, as everything Coflight posts is, in this order:
 | Waiting on no blocker (`차단 이슈 없이 기다리는 이슈`) | Issues in `blocked` with no unfinished blocker, and their latest comment. Like a `coflight work wait` with only a reason and no `--on`, no issue finishing frees them |
 | Roadmap items for a person to close (`로드맵에서 빠져 사람이 닫을 항목`) | Item issues the roadmap no longer plans, which Coflight left because it cannot tell whether they were done or dropped, and which have no unfinished sub-issue. Sub-issues outside the gathered projects are not seen |
 | Issues naming the same scopes (`같은 범위를 내는 이슈`) | Pairs of issues naming the same scope, by the rules of scope notices, at least one of them with a snapshot. Whose scope it is stays undecided |
+
+### The roadmap by area
+
+It sums up the item issues the roadmap still plans, by the area each records, those with none last as
+"영역 없음".
+
+- Per area, how many are under way, waiting (`blocked`) and not started, and, when the roadmap is
+  ordered, the next item (`다음 항목`): the one not started with the lowest place in its area.
+- The items under way or waiting, with how many of their sub-issues are unfinished. Items not started
+  are only counted; the board lists them.
+- How many issues that record a branch sit under no item issue: work outside the roadmap, or linked to
+  no item by mistake. One with an issue above it that was not gathered, finished or in a project not
+  gathered, is not counted, and sub-issues in a project not gathered are not seen.
 
 ### Reading the rest
 

@@ -1,8 +1,8 @@
 //! The work in flight of a workspace: the unfinished issues of the projects asked for, each with its
 //! blockers, what its checkout published and its last run when an agent or a squad has it, and for
-//! those under way when their timeline last recorded something, and what among them waits on a
-//! person to decide. Gathered when asked from
-//! Multica alone, the issues under way first; nothing is kept between gatherings.
+//! those under way when their timeline last recorded something, what among them waits on a person
+//! to decide, and each project's roadmap by area. Gathered when asked from Multica alone, the
+//! issues under way first; nothing is kept between gatherings.
 
 pub(crate) mod doc;
 
@@ -192,11 +192,14 @@ pub(crate) fn gather(multica: &Multica, projects: Projects) -> Result<WorkInFlig
     })
 }
 
-/// Whether `issue`'s work is under way, as [`Tracked::under_way`] says. A branch record that cannot
-/// be read is a record all the same.
+/// Whether `issue`'s work is under way, as [`Tracked::under_way`] says.
 fn under_way(issue: &Issue, catalog: &StatusCatalog) -> bool {
-    catalog.category(&issue.status) != Some(&StatusCategory::Unstarted)
-        || !matches!(issue_branch::recorded(issue), Ok(None))
+    catalog.category(&issue.status) != Some(&StatusCategory::Unstarted) || records_branch(issue)
+}
+
+/// Whether `issue` records a branch. A record that cannot be read is a record all the same.
+fn records_branch(issue: &Issue) -> bool {
+    !matches!(issue_branch::recorded(issue), Ok(None))
 }
 
 fn recorded(multica: &Multica, issue: &Issue) -> Recorded {
@@ -407,7 +410,7 @@ impl WorkInFlight {
         let id = &item.issue.id;
         roadmap::item_key(&item.issue).is_some()
             && item.started()
-            && matches!(issue_branch::recorded(&item.issue), Ok(None))
+            && !records_branch(&item.issue)
             && !self
                 .issues()
                 .any(|(_, other)| other.issue.parent.as_ref() == Some(id) && other.under_way)
@@ -470,6 +473,106 @@ impl WorkInFlight {
         })
     }
 
+    /// The roadmap `group`'s item issues plan, by area, or `None` when it holds no item issue its
+    /// roadmap still plans. An item issue the roadmap no longer plans is not its roadmap's: a person
+    /// closes it ([`WorkInFlight::departed`]), or its sub-issues finishing do.
+    pub(crate) fn roadmap_by_area<'a>(&'a self, group: &'a Group) -> Option<RoadmapByArea<'a>> {
+        let mut named: BTreeMap<&str, Vec<&Tracked>> = BTreeMap::new();
+        let mut unnamed: Vec<&Tracked> = Vec::new();
+        for tracked in &group.issues {
+            if roadmap::item_key(&tracked.issue).is_none() || roadmap::has_left(&tracked.issue) {
+                continue;
+            }
+            match roadmap::area_of(&tracked.issue) {
+                Some(area) => named.entry(area).or_default().push(tracked),
+                None => unnamed.push(tracked),
+            }
+        }
+        if named.is_empty() && unnamed.is_empty() {
+            return None;
+        }
+        let mut areas: Vec<Area<'a>> = named
+            .into_iter()
+            .map(|(name, items)| self.area(Some(name), items))
+            .collect();
+        if !unnamed.is_empty() {
+            areas.push(self.area(None, unnamed));
+        }
+        Some(RoadmapByArea {
+            areas,
+            outside_items: group
+                .issues
+                .iter()
+                .filter(|tracked| {
+                    roadmap::item_key(&tracked.issue).is_none()
+                        && records_branch(&tracked.issue)
+                        && self.under_no_item(&tracked.issue)
+                })
+                .count(),
+        })
+    }
+
+    /// The area named `name`, holding `items`, item issues its roadmap plans.
+    fn area<'a>(&'a self, name: Option<&'a str>, mut items: Vec<&'a Tracked>) -> Area<'a> {
+        items.sort_by_key(|tracked| (roadmap::order_of(&tracked.issue), tracked.issue.number));
+        let started = |waiting: bool| -> Vec<StartedItem<'a>> {
+            items
+                .iter()
+                .copied()
+                .filter(|tracked| {
+                    tracked.under_way && (tracked.issue.status == StatusKey::blocked()) == waiting
+                })
+                .map(|tracked| StartedItem {
+                    tracked,
+                    unfinished_sub_issues: self
+                        .issues()
+                        .filter(|(_, other)| other.issue.parent.as_ref() == Some(&tracked.issue.id))
+                        .count(),
+                })
+                .collect()
+        };
+        let not_started: Vec<&Tracked> = items
+            .iter()
+            .copied()
+            .filter(|tracked| !tracked.under_way)
+            .collect();
+        Area {
+            name,
+            under_way: started(false),
+            waiting: started(true),
+            not_started: not_started.len(),
+            next: not_started
+                .iter()
+                .copied()
+                .filter_map(|tracked| {
+                    roadmap::order_of(&tracked.issue).map(|place| (place, tracked))
+                })
+                .min_by_key(|(place, tracked)| (*place, tracked.issue.number))
+                .map(|(_, tracked)| tracked),
+        }
+    }
+
+    /// Whether `issue` sits under no item issue: no issue above it is one, and the topmost has no
+    /// parent. One with an issue above it that was not gathered, finished or in a project not
+    /// gathered, cannot be told, and is not counted as under none.
+    fn under_no_item(&self, issue: &Issue) -> bool {
+        let mut above = issue.parent.as_ref();
+        // Each step reaches another gathered issue, so a chain of parents that does not loop ends
+        // within as many steps as there are issues gathered.
+        for _ in 0..=self.issues().count() {
+            let Some(parent) = above else {
+                return true;
+            };
+            match self.gathered(parent) {
+                Some(tracked) if roadmap::item_key(&tracked.issue).is_none() => {
+                    above = tracked.issue.parent.as_ref();
+                }
+                Some(_) | None => return false,
+            }
+        }
+        false
+    }
+
     fn listed<'a, T>(&'a self, fact: impl Fn(&'a Tracked) -> Option<T>) -> Vec<Listed<'a, T>> {
         self.issues()
             .filter_map(|(group, tracked)| {
@@ -503,6 +606,42 @@ pub(crate) struct Listed<'a, T> {
     pub(crate) group: &'a Group,
     pub(crate) tracked: &'a Tracked,
     pub(crate) fact: T,
+}
+
+/// A project's roadmap by area, as its unfinished item issues show it.
+#[derive(Debug)]
+pub(crate) struct RoadmapByArea<'a> {
+    /// The areas by name, then the items that record none.
+    pub(crate) areas: Vec<Area<'a>>,
+    /// How many of the project's issues record a branch and sit under no item issue: work outside
+    /// the roadmap, or linked to no item by mistake.
+    pub(crate) outside_items: usize,
+}
+
+/// The unfinished items of one area of a roadmap.
+#[derive(Debug)]
+pub(crate) struct Area<'a> {
+    /// The area's name, or `None` for the items that record none.
+    pub(crate) name: Option<&'a str>,
+    /// The items whose work is under way, as [`Tracked::under_way`] says, other than those waiting.
+    /// Each list is by place, then by number.
+    pub(crate) under_way: Vec<StartedItem<'a>>,
+    /// The items in `blocked`.
+    pub(crate) waiting: Vec<StartedItem<'a>>,
+    /// How many items have not started.
+    pub(crate) not_started: usize,
+    /// The item not started with the lowest place, when one records a place: the next, when the
+    /// roadmap lists each area's items in the order work takes them.
+    pub(crate) next: Option<&'a Tracked>,
+}
+
+/// An item whose work has started.
+#[derive(Debug)]
+pub(crate) struct StartedItem<'a> {
+    pub(crate) tracked: &'a Tracked,
+    /// How many of its sub-issues gathered are unfinished. A sub-issue in a project not gathered is
+    /// not seen.
+    pub(crate) unfinished_sub_issues: usize,
 }
 
 /// Whether a scope notice compares `issue` and `other`: neither is the other or its parent or
@@ -600,6 +739,58 @@ esac
             "title": format!("Work {number}"), "description": null, "status": status,
             "project_id": project, "last_activity_at": format!("2026-12-03T10:{minute:02}:00Z"),
         })
+    }
+
+    /// The issues of a roadmap in areas and of the work around it, as `multica issue list` lists
+    /// them, its items recording their places when `ordered`. Accounts plans APP-1, under way with
+    /// two unfinished sub-issues, and APP-2 and APP-3, not started; Billing plans APP-4, waiting,
+    /// and APP-6, not started, and holds APP-5, which left the roadmap; APP-7 records no area.
+    /// APP-8, and APP-9 under APP-12, record a branch under no item issue; APP-15 records one under
+    /// APP-11, a sub-issue of APP-1, APP-13 one under an issue not gathered, and APP-14 one in no
+    /// project.
+    pub(crate) fn roadmap_in_areas(ordered: bool) -> Value {
+        let item = |number: u32, status: &str, area: Option<&str>, place: Option<u32>| {
+            let mut item = issue(number, Some("p-app"), status, 20 - number);
+            item["metadata"] = json!({"coflight.roadmap_item": format!("item-{number}")});
+            if let Some(area) = area {
+                item["metadata"]["coflight.roadmap_area"] = area.into();
+            }
+            if let Some(place) = place.filter(|_| ordered) {
+                item["metadata"]["coflight.roadmap_order"] = place.into();
+            }
+            item
+        };
+        let work = |number: u32, status: &str, parent: Option<&str>, branch: bool| {
+            let mut work = issue(number, Some("p-app"), status, 20 - number);
+            work["parent_issue_id"] = parent.into();
+            if branch {
+                work["metadata"] = json!({"coflight.branch": format!("coflight/APP-{number}")});
+            }
+            work
+        };
+        let mut waiting = item(4, "blocked", Some("Billing"), Some(1));
+        waiting["metadata"]["coflight.branch"] = "coflight/APP-4".into();
+        let mut left = item(5, "todo", Some("Billing"), Some(2));
+        left["metadata"]["coflight.roadmap_left"] = "2026-12-03T09:00:00Z".into();
+        let mut elsewhere = work(14, "in_progress", None, true);
+        elsewhere["project_id"] = Value::Null;
+        json!({"issues": [
+            item(1, "in_progress", Some("Accounts"), Some(1)),
+            item(3, "backlog", Some("Accounts"), Some(3)),
+            item(2, "todo", Some("Accounts"), Some(2)),
+            waiting,
+            left,
+            item(6, "todo", Some("Billing"), Some(3)),
+            item(7, "todo", None, None),
+            work(8, "in_progress", None, true),
+            work(9, "todo", Some("issue-12"), true),
+            work(10, "in_progress", Some("issue-1"), true),
+            work(11, "todo", Some("issue-1"), false),
+            work(12, "in_progress", None, false),
+            work(13, "in_progress", Some("issue-99"), true),
+            elsewhere,
+            work(15, "todo", Some("issue-11"), true),
+        ], "has_more": false})
     }
 
     fn keys<'a, T>(listed: &[Listed<'a, T>]) -> Vec<&'a str> {
@@ -708,5 +899,61 @@ esac
         let calls = fs::read_to_string(root.join("calls")).unwrap();
         let count = |called: &str| calls.lines().filter(|call| *call == called).count();
         assert_eq!((count("issue timeline"), count("issue runs")), (3, 2));
+    }
+
+    #[test]
+    fn a_roadmap_by_area_counts_the_items_it_plans_and_the_issues_with_a_branch_under_no_item() {
+        fn started<'a>(items: &[StartedItem<'a>]) -> Vec<(&'a str, usize)> {
+            items
+                .iter()
+                .map(|item| (item.tracked.issue.key.as_ref(), item.unfinished_sub_issues))
+                .collect()
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        write(root, "issues.json", &roadmap_in_areas(true));
+
+        let work = gather(&multica, Projects::All).unwrap();
+
+        let [app, no_project] = &work.groups[..] else {
+            panic!("{:?}", work.groups);
+        };
+        assert!(work.roadmap_by_area(no_project).is_none());
+        let roadmap = work.roadmap_by_area(app).unwrap();
+        let areas: Vec<_> = roadmap
+            .areas
+            .iter()
+            .map(|area| {
+                (
+                    area.name,
+                    started(&area.under_way),
+                    started(&area.waiting),
+                    area.not_started,
+                    area.next.map(|next| next.issue.key.as_ref()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            areas,
+            [
+                (
+                    Some("Accounts"),
+                    vec![("APP-1", 2)],
+                    vec![],
+                    2,
+                    Some("APP-2")
+                ),
+                (
+                    Some("Billing"),
+                    vec![],
+                    vec![("APP-4", 0)],
+                    1,
+                    Some("APP-6")
+                ),
+                (None, vec![], vec![], 1, None),
+            ]
+        );
+        assert_eq!(roadmap.outside_items, 2);
     }
 }
