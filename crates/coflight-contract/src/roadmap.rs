@@ -26,8 +26,9 @@ pub struct RoadmapItems {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoadmapItem {
-    /// The roadmap plans it: its issue is created, or brought to it while the issue records no
-    /// branch.
+    /// The roadmap plans it: its issue is created, or brought to it, in its title, description,
+    /// refs and planned scopes while the issue records no branch, and in its area and its place
+    /// there whether or not.
     Planned(PlannedItem),
     /// The roadmap finished it: its issue is moved to `done` with a note saying so, where it stays
     /// if the key comes back.

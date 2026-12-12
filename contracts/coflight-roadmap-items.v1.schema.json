@@ -68,7 +68,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "The roadmap plans it: its issue is created, or brought to it while the issue records no\nbranch.",
+          "description": "The roadmap plans it: its issue is created, or brought to it, in its title, description,\nrefs and planned scopes while the issue records no branch, and in its area and its place\nthere whether or not.",
           "properties": {
             "area": {
               "description": "The area of the roadmap it belongs to, such as a product or a program, in one line with no\nwhitespace at either end, by the name the people following the board know it by. Its issue\nand the sub-issues under it carry a workspace label of that name; names that differ only in\ncase are one label. Absent, it belongs to none.",
