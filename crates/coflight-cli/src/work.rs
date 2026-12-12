@@ -81,6 +81,9 @@ pub(crate) struct Start {
     /// The roadmap item the work goes under, by its key or one of its refs: the issue is a
     /// sub-issue of the item's issue, in its project.
     pub(crate) parent: Option<String>,
+    /// The work belongs to no roadmap item: what creating an issue asks for when `parent` names
+    /// none. It changes nothing on an issue `start` does not create.
+    pub(crate) outside_roadmap: bool,
 }
 
 impl Verb {
@@ -104,6 +107,20 @@ impl Verb {
             Self::Note => None,
             Self::Land { .. } => Some(StatusKey::done()),
             Self::Drop => Some(StatusKey::cancelled()),
+        }
+    }
+}
+
+impl Start {
+    /// The title of the issue to create on `branch`, where there is none to link: refused when the
+    /// call gives no title, or does not say whether the work goes under a roadmap item.
+    fn title_to_create(&self, branch: &str) -> Result<&str, WorkError> {
+        match &self.title {
+            None => Err(WorkError::NothingToStart(branch.to_owned())),
+            Some(_) if self.parent.is_none() && !self.outside_roadmap => {
+                Err(WorkError::NotSaidWhetherRoadmapWork(branch.to_owned()))
+            }
+            Some(title) => Ok(title),
         }
     }
 }
@@ -181,9 +198,13 @@ pub(crate) enum WorkError {
     #[error(transparent)]
     Publish(#[from] PublishError),
     #[error(
-        "no unfinished issue records the branch `{0}`: name one with --issue <key>, or create one with --title <title>"
+        "no unfinished issue records the branch `{0}`: name one with --issue <key>, or create one with --title <title> and either --parent <item> or --outside-roadmap"
     )]
     NothingToStart(String),
+    #[error(
+        "no unfinished issue records the branch `{0}`, and the issue to create must say whether its work is roadmap work: give --parent <item> for the roadmap item it goes under, so that its progress shows under the item, or --outside-roadmap for work under no item"
+    )]
+    NotSaidWhetherRoadmapWork(String),
     #[error(
         "--commit `{0}` names no commit in this checkout: give a revision it has, such as `HEAD` or a commit's hash"
     )]
@@ -492,12 +513,13 @@ enum Linked {
 
 /// The issue `start` works on, on `branch`: the unfinished one recording the branch, else the one
 /// it names, else one an earlier `start` created and was stopped before linking, else one it
-/// creates, under the issue of the roadmap item it names if it names one; brought to the title and
-/// description it gives, assigned as [`Assigning`] says when it has no assignee, and refused when
-/// not in the project it names or not under that item's issue. The project, the member named and
-/// the item are found, and an issue it did not create is checked against them, before the branch
-/// is recorded; the item's issue is moved to `in_progress` once the work under it starts, and is
-/// assigned to nobody.
+/// creates, under the issue of the roadmap item it names or, when it says the work is outside the
+/// roadmap, under none, and none at all, with nothing written, when it says neither; brought to the
+/// title and description it gives, assigned as [`Assigning`] says when it has no assignee, and
+/// refused when not in the project it names or not under that item's issue. The project, the
+/// member named and the item are found, and an issue it did not create is checked against them,
+/// before the branch is recorded; the item's issue is moved to `in_progress` once the work under it
+/// starts, and is assigned to nobody.
 fn started(
     git: &Git,
     multica: &Multica,
@@ -545,26 +567,25 @@ fn started(
                 )?,
                 None => None,
             };
-            match (earlier, &start.title) {
-                (Some(earlier), _) => earlier,
-                (None, Some(title)) => {
-                    created_for = assigning.member(multica)?;
-                    created(
-                        git,
-                        multica,
-                        reads,
-                        &receipt,
-                        &NewWork {
-                            title,
-                            description: start.description.as_deref().unwrap_or_default(),
-                            project: project.as_ref(),
-                            parent: item.as_ref(),
-                            assignee: created_for.as_ref(),
-                        },
-                        branch,
-                    )?
-                }
-                (None, None) => return Err(WorkError::NothingToStart(branch.to_owned())),
+            if let Some(earlier) = earlier {
+                earlier
+            } else {
+                let title = start.title_to_create(branch)?;
+                created_for = assigning.member(multica)?;
+                created(
+                    git,
+                    multica,
+                    reads,
+                    &receipt,
+                    &NewWork {
+                        title,
+                        description: start.description.as_deref().unwrap_or_default(),
+                        project: project.as_ref(),
+                        parent: item.as_ref(),
+                        assignee: created_for.as_ref(),
+                    },
+                    branch,
+                )?
             }
         }
     };
@@ -1663,6 +1684,7 @@ esac
                 title: Some("Sign-in".to_owned()),
                 description: Some("People sign in with a passkey.".to_owned()),
                 assignee: Some(assignee.to_owned()),
+                outside_roadmap: true,
                 ..Start::default()
             })
         };
@@ -1988,10 +2010,73 @@ esac
     }
 
     #[test]
+    fn start_creates_an_issue_only_when_told_whether_its_work_is_roadmap_work() {
+        let board = Board::new();
+        let titled = |outside_roadmap| {
+            start(Start {
+                title: Some("Sign-in".to_owned()),
+                outside_roadmap,
+                ..Start::default()
+            })
+        };
+
+        let refused = board.run(&titled(false)).unwrap_err();
+        let message = refused.to_string();
+        assert!(
+            matches!(refused, WorkError::NotSaidWhetherRoadmapWork(_))
+                && message.contains("--parent <item>")
+                && message.contains("--outside-roadmap"),
+            "{message}"
+        );
+        let calls = board.calls();
+        assert!(
+            [
+                "issue create",
+                "issue update",
+                "issue comment",
+                "issue metadata",
+                "issue status"
+            ]
+            .iter()
+            .all(|write| !calls.contains(write)),
+            "{calls}"
+        );
+        assert!(!board.work.join(".git/coflight/work-start").exists());
+
+        let created = board.worked(&titled(true));
+        assert_eq!(
+            (
+                created.key.as_ref(),
+                created.change,
+                board.read(20, "parent")
+            ),
+            ("APP-20", Change::Created, None)
+        );
+        let again = board.worked(&titled(false));
+        assert_eq!(
+            (again.key.as_ref(), again.change),
+            ("APP-20", Change::Unchanged)
+        );
+
+        git(
+            &board.work,
+            &["switch", "--quiet", "--create", "feature/reset"],
+        );
+        board.issue(7, "todo", None);
+        let linked = board.worked(&start(Start {
+            issue: Some("APP-7".to_owned()),
+            ..Start::default()
+        }));
+        assert_eq!(linked.key.as_ref(), "APP-7");
+        assert_eq!(creations(&board), 1);
+    }
+
+    #[test]
     fn a_start_stopped_before_recording_the_branch_of_its_issue_is_finished_by_the_next_one() {
         let board = Board::new();
         let creating = start(Start {
             title: Some("Sign-in".to_owned()),
+            outside_roadmap: true,
             ..Start::default()
         });
         fs::write(board.root.path().join("refuse-metadata"), "").unwrap();
@@ -2123,6 +2208,7 @@ esac
 
         let created = board.worked(&start(Start {
             title: Some("Sign-in".to_owned()),
+            outside_roadmap: true,
             ..Start::default()
         }));
         fs::set_permissions(&receipts, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2141,6 +2227,7 @@ esac
         let board = Board::new();
         let creating = start(Start {
             title: Some("Sign-in".to_owned()),
+            outside_roadmap: true,
             ..Start::default()
         });
         fs::write(board.root.path().join("refuse-metadata"), "").unwrap();
@@ -2164,6 +2251,7 @@ esac
         let board = Board::new();
         let creating = start(Start {
             title: Some("Sign-in".to_owned()),
+            outside_roadmap: true,
             ..Start::default()
         });
         fs::write(board.root.path().join("drop-create-answer"), "").unwrap();
@@ -2230,6 +2318,7 @@ esac
         let outcome = board
             .run(&start(Start {
                 title: Some("Sign-in".to_owned()),
+                outside_roadmap: true,
                 ..Start::default()
             }))
             .unwrap();
@@ -2500,6 +2589,7 @@ esac
 
         let worked = board.worked(&start(Start {
             title: Some("Sign-in".to_owned()),
+            outside_roadmap: true,
             ..Start::default()
         }));
         assert_eq!(
@@ -2530,6 +2620,7 @@ esac
         assert!(matches!(
             board.run(&start(Start {
                 title: Some("Sign-in".to_owned()),
+                outside_roadmap: true,
                 ..Start::default()
             })),
             Err(WorkError::Unrecorded { .. })

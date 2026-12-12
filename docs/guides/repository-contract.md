@@ -29,8 +29,9 @@ Adopt it one step at a time, as far as you need; the first step alone already sh
 
 1. **Link work to issues.** The repository's tooling that starts work, hands it to review and lands it
    calls `coflight work start`, `review`, `wait`, `land` and `drop` at each of those moments
-   ([Move work with the work verbs](local-sessions.md#move-work-with-the-work-verbs)). For work under no
-   roadmap item, it passes a brief saying why the work is done
+   ([Move work with the work verbs](local-sessions.md#move-work-with-the-work-verbs)). Where `work start`
+   creates the issue, it passes `--parent <item>` for work under a roadmap item, or `--outside-roadmap`
+   and a brief saying why the work is done for work under none
    ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
 2. **Publish unpushed work.** Declare [scopes](#declare-scopes), and publish whenever a branch changes
    ([Publish work before you push](local-sessions.md#publish-work-before-you-push)). Nothing renews a
