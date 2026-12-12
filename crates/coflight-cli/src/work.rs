@@ -79,12 +79,44 @@ pub(crate) struct Start {
     /// The member, by name or user id, a new issue or one with no assignee is assigned to; without
     /// one, outside a run, the member `multica` is signed in as. An assignee the issue has stays.
     pub(crate) assignee: Option<String>,
-    /// The roadmap item the work goes under, by its key or one of its refs: the issue is a
-    /// sub-issue of the item's issue, in its project.
-    pub(crate) parent: Option<String>,
-    /// The work belongs to no roadmap item: what creating an issue asks for when `parent` names
-    /// none. It changes nothing on an issue `start` does not create.
-    pub(crate) outside_roadmap: bool,
+    /// Where the work goes on the roadmap: an issue `start` creates goes there, and the item it
+    /// names is where an issue it links is brought.
+    pub(crate) placement: Placement,
+}
+
+/// Where the work goes on the roadmap, as `start` is told.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// Not said, which only a call that creates no issue may leave.
+    #[default]
+    Unsaid,
+    /// Under the issue of the roadmap item named by its key or one of its refs, in its project.
+    UnderItem(String),
+    /// Under no roadmap item the board shows: the issue is created with no parent.
+    UnderNoItem,
+}
+
+impl Placement {
+    /// Where an issue an earlier `start` created must be for this one to finish it, with `item`
+    /// the issue of the item it names.
+    fn expected<'a>(&self, item: Option<&'a Issue>) -> Expected<'a> {
+        match (self, item) {
+            (_, Some(item)) => Expected::UnderItem(item),
+            (Self::UnderNoItem, None) => Expected::UnderNoIssue,
+            _ => Expected::Anywhere,
+        }
+    }
+}
+
+/// Where an issue an earlier `start` created on the branch must be for this one to finish it.
+#[derive(Debug, Clone, Copy)]
+enum Expected<'a> {
+    /// A sub-issue of this item's issue.
+    UnderItem(&'a Issue),
+    /// A sub-issue of no issue.
+    UnderNoIssue,
+    /// Anywhere, as when the call does not say.
+    Anywhere,
 }
 
 impl Verb {
@@ -118,8 +150,8 @@ impl Start {
     fn title_to_create(&self, branch: &str) -> Result<&str, WorkError> {
         match &self.title {
             None => Err(WorkError::NothingToStart(branch.to_owned())),
-            Some(_) if self.parent.is_none() && !self.outside_roadmap => {
-                Err(WorkError::NotSaidWhetherRoadmapWork(branch.to_owned()))
+            Some(_) if self.placement == Placement::Unsaid => {
+                Err(WorkError::PlacementNotSaid(branch.to_owned()))
             }
             Some(title) => Ok(title),
         }
@@ -201,13 +233,15 @@ pub(crate) enum WorkError {
     #[error(transparent)]
     Publish(#[from] PublishError),
     #[error(
-        "no unfinished issue records the branch `{0}`: name one with --issue <key>, or create one with --title <title> and either --parent <item> or --outside-roadmap"
+        "no unfinished issue records the branch `{0}`: name one with --issue <key>, or create one with --title <title> and either --parent <item> or --no-parent"
     )]
     NothingToStart(String),
     #[error(
-        "no unfinished issue records the branch `{0}`, and the issue to create must say whether its work is roadmap work: give --parent <item> for the roadmap item it goes under, so that its progress shows under the item, or --outside-roadmap for work under no item"
+        "no unfinished issue records the branch `{0}`, and the issue to create must say where it goes on the roadmap: give --parent <item> for the roadmap item it goes under, so that its progress shows under the item, or --no-parent for work under no item the board shows"
     )]
-    NotSaidWhetherRoadmapWork(String),
+    PlacementNotSaid(String),
+    #[error("{key} is a sub-issue of another issue, and --no-parent says the work goes under none")]
+    UnderAnIssue { key: IssueKey },
     #[error(
         "--commit `{0}` names no commit in this checkout: give a revision it has, such as `HEAD` or a commit's hash"
     )]
@@ -572,7 +606,7 @@ fn started(
                     branch,
                     &id,
                     project.as_ref(),
-                    item.as_ref(),
+                    start.placement.expected(item.as_ref()),
                 )?,
                 None => None,
             };
@@ -681,7 +715,7 @@ fn named_item(
     start: &Start,
     project: Option<&Project>,
 ) -> Result<Option<Issue>, WorkError> {
-    let Some(name) = &start.parent else {
+    let Placement::UnderItem(name) = &start.placement else {
         return Ok(None);
     };
     let item = roadmap::item_named(reads.recording(), name)?;
@@ -689,12 +723,17 @@ fn named_item(
     Ok(Some(item))
 }
 
-/// Refuses `issue` when it is not a sub-issue of `item`, the issue of the roadmap item named.
-fn under(issue: &Issue, item: Option<&Issue>) -> Result<(), WorkError> {
-    match item {
-        Some(item) if issue.parent.as_ref() != Some(&item.id) => Err(WorkError::NotUnderItem {
+/// Refuses `issue` when it is not where `expected` says.
+fn under(issue: &Issue, expected: Expected<'_>) -> Result<(), WorkError> {
+    match expected {
+        Expected::UnderItem(item) if issue.parent.as_ref() != Some(&item.id) => {
+            Err(WorkError::NotUnderItem {
+                key: issue.key.clone(),
+                item: item.key.clone(),
+            })
+        }
+        Expected::UnderNoIssue if issue.parent.is_some() => Err(WorkError::UnderAnIssue {
             key: issue.key.clone(),
-            item: item.key.clone(),
         }),
         _ => Ok(()),
     }
@@ -884,8 +923,8 @@ fn created(
 
 /// The issue an earlier `start` on `branch` created, `id`, with the branch recorded for it now; or
 /// `None` once that issue ended, as when a person cancelled it, so that `start` creates another.
-/// Refused, with nothing written, when the issue is not in `project` or not under `item`, since
-/// that start was asked for other work.
+/// Refused, with nothing written, when the issue is not in `project` or not where `expected` says,
+/// since that start was asked for other work.
 fn adopted(
     multica: &Multica,
     reads: &Reads<'_>,
@@ -893,7 +932,7 @@ fn adopted(
     branch: &str,
     id: &str,
     project: Option<&Project>,
-    item: Option<&Issue>,
+    expected: Expected<'_>,
 ) -> Result<Option<(Issue, Linked)>, WorkError> {
     let issue = multica.issue(id).map_err(|cause| WorkError::Adopting {
         branch: branch.to_owned(),
@@ -904,7 +943,7 @@ fn adopted(
         return Ok(None);
     }
     in_project(&issue, project)
-        .and_then(|()| under(&issue, item))
+        .and_then(|()| under(&issue, expected))
         .map_err(|cause| WorkError::NotAdoptable {
             branch: branch.to_owned(),
             key: issue.key.clone(),
@@ -1792,7 +1831,7 @@ esac
                 title: Some("Sign-in".to_owned()),
                 description: Some("People sign in with a passkey.".to_owned()),
                 assignee: Some(assignee.to_owned()),
-                outside_roadmap: true,
+                placement: Placement::UnderNoItem,
                 ..Start::default()
             })
         };
@@ -2040,7 +2079,7 @@ esac
         let under = |parent: &str| {
             start(Start {
                 title: Some("Sign-in form".to_owned()),
-                parent: Some(parent.to_owned()),
+                placement: Placement::UnderItem(parent.to_owned()),
                 ..Start::default()
             })
         };
@@ -2109,7 +2148,7 @@ esac
         let under = |parent: &str| {
             start(Start {
                 title: Some(format!("{parent} form")),
-                parent: Some(parent.to_owned()),
+                placement: Placement::UnderItem(parent.to_owned()),
                 ..Start::default()
             })
         };
@@ -2151,7 +2190,7 @@ esac
 
         let placed = board
             .run(&start(Start {
-                parent: Some("sign-in".to_owned()),
+                placement: Placement::UnderItem("sign-in".to_owned()),
                 ..Start::default()
             }))
             .unwrap();
@@ -2170,20 +2209,20 @@ esac
     #[test]
     fn start_creates_an_issue_only_when_told_whether_its_work_is_roadmap_work() {
         let board = Board::new();
-        let titled = |outside_roadmap| {
+        let titled = |placement| {
             start(Start {
                 title: Some("Sign-in".to_owned()),
-                outside_roadmap,
+                placement,
                 ..Start::default()
             })
         };
 
-        let refused = board.run(&titled(false)).unwrap_err();
+        let refused = board.run(&titled(Placement::Unsaid)).unwrap_err();
         let message = refused.to_string();
         assert!(
-            matches!(refused, WorkError::NotSaidWhetherRoadmapWork(_))
+            matches!(refused, WorkError::PlacementNotSaid(_))
                 && message.contains("--parent <item>")
-                && message.contains("--outside-roadmap"),
+                && message.contains("--no-parent"),
             "{message}"
         );
         let calls = board.calls();
@@ -2201,7 +2240,7 @@ esac
         );
         assert!(!board.work.join(".git/coflight/work-start").exists());
 
-        let created = board.worked(&titled(true));
+        let created = board.worked(&titled(Placement::UnderNoItem));
         assert_eq!(
             (
                 created.key.as_ref(),
@@ -2210,7 +2249,7 @@ esac
             ),
             ("APP-20", Change::Created, None)
         );
-        let again = board.worked(&titled(false));
+        let again = board.worked(&titled(Placement::Unsaid));
         assert_eq!(
             (again.key.as_ref(), again.change),
             ("APP-20", Change::Unchanged)
@@ -2234,7 +2273,7 @@ esac
         let board = Board::new();
         let creating = start(Start {
             title: Some("Sign-in".to_owned()),
-            outside_roadmap: true,
+            placement: Placement::UnderNoItem,
             ..Start::default()
         });
         fs::write(board.root.path().join("refuse-metadata"), "").unwrap();
@@ -2308,28 +2347,33 @@ esac
         let board = Board::new();
         item(&board, 5, "sign-in", "[]");
         item(&board, 6, "reset", "[]");
-        let titled = |parent: Option<&str>, project: Option<&str>| {
+        let titled = |placement: Placement, project: Option<&str>| {
             start(Start {
                 title: Some("Sign-in form".to_owned()),
-                parent: parent.map(str::to_owned),
+                placement,
                 project: project.map(str::to_owned),
                 ..Start::default()
             })
         };
+        let under = |key: &str| Placement::UnderItem(key.to_owned());
         fs::write(board.root.path().join("refuse-metadata"), "").unwrap();
         assert!(matches!(
-            board.run(&titled(Some("sign-in"), None)),
+            board.run(&titled(under("sign-in"), None)),
             Err(WorkError::Unrecorded { .. })
         ));
         let stopped = board.writes();
 
         for (asked, refused) in [
             (
-                titled(Some("reset"), None),
+                titled(under("reset"), None),
                 "APP-20 is not a sub-issue of APP-6",
             ),
             (
-                titled(None, Some("Billing")),
+                titled(Placement::UnderNoItem, None),
+                "APP-20 is a sub-issue of another issue, and --no-parent says the work goes under none",
+            ),
+            (
+                titled(Placement::Unsaid, Some("Billing")),
                 "APP-20 is in project-3, not in the project --project names",
             ),
         ] {
@@ -2342,7 +2386,7 @@ esac
         }
         assert_eq!(board.writes(), stopped);
 
-        let finished = board.worked(&titled(Some("sign-in"), None));
+        let finished = board.worked(&titled(under("sign-in"), None));
         assert_eq!(
             (
                 finished.key.as_ref(),
@@ -2366,7 +2410,7 @@ esac
 
         let created = board.worked(&start(Start {
             title: Some("Sign-in".to_owned()),
-            outside_roadmap: true,
+            placement: Placement::UnderNoItem,
             ..Start::default()
         }));
         fs::set_permissions(&receipts, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2385,7 +2429,7 @@ esac
         let board = Board::new();
         let creating = start(Start {
             title: Some("Sign-in".to_owned()),
-            outside_roadmap: true,
+            placement: Placement::UnderNoItem,
             ..Start::default()
         });
         fs::write(board.root.path().join("refuse-metadata"), "").unwrap();
@@ -2409,7 +2453,7 @@ esac
         let board = Board::new();
         let creating = start(Start {
             title: Some("Sign-in".to_owned()),
-            outside_roadmap: true,
+            placement: Placement::UnderNoItem,
             ..Start::default()
         });
         fs::write(board.root.path().join("drop-create-answer"), "").unwrap();
@@ -2476,7 +2520,7 @@ esac
         let outcome = board
             .run(&start(Start {
                 title: Some("Sign-in".to_owned()),
-                outside_roadmap: true,
+                placement: Placement::UnderNoItem,
                 ..Start::default()
             }))
             .unwrap();
@@ -2747,7 +2791,7 @@ esac
 
         let worked = board.worked(&start(Start {
             title: Some("Sign-in".to_owned()),
-            outside_roadmap: true,
+            placement: Placement::UnderNoItem,
             ..Start::default()
         }));
         assert_eq!(
@@ -2778,7 +2822,7 @@ esac
         assert!(matches!(
             board.run(&start(Start {
                 title: Some("Sign-in".to_owned()),
-                outside_roadmap: true,
+                placement: Placement::UnderNoItem,
                 ..Start::default()
             })),
             Err(WorkError::Unrecorded { .. })
