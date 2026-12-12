@@ -240,6 +240,7 @@ mod tests {
             dependents: None,
             last_activity_at: None,
             revision: None,
+            labels: Vec::new(),
             metadata: BTreeMap::new(),
         }
     }

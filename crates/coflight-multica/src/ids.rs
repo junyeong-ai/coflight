@@ -92,6 +92,10 @@ id!(
     WorkflowId
 );
 id!(
+    /// A workspace label's id: what `multica issue label add` and `remove` take.
+    LabelId
+);
+id!(
     /// A status's key, such as `todo`: what an issue records as its status and what
     /// `multica issue status` takes.
     StatusKey

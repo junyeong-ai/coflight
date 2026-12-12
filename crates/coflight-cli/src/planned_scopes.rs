@@ -197,6 +197,7 @@ echo "$3 $6" >> "$(dirname "$0")/writes"
             dependents: None,
             last_activity_at: None,
             revision: None,
+            labels: Vec::new(),
             metadata: planned
                 .map(|json| (KEY.to_owned(), MetadataValue::String(json.to_owned())))
                 .into_iter()
