@@ -239,6 +239,10 @@ coflight roadmap
   one, since people may use it; an item that changes area has the old area's label taken off its issues.
 - In a roadmap that says it is `ordered`, the item issue also records its place in its area. Both follow
   the roadmap even after a branch takes the item issue over.
+- An item issue a person keeps open, in `backlog` or in a status of its project's own workflow, after the
+  roadmap says the item was done or dropped gives up its place. One kept after `done` still counts in
+  [the summary by area](work-in-flight.md#the-roadmap-by-area) until a person closes it; one kept after
+  `dropped` does not.
 - An item the roadmap answers `unknown` for: Coflight closes its issue once the sub-issues the work was
   split into are all finished; otherwise it comments once, asking a person to close it, `done` when
   finished and `cancelled` when given up.

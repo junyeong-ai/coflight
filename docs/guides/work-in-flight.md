@@ -30,13 +30,14 @@ The output is in Korean, as everything Coflight posts is, in this order:
 |---|---|
 | Stopped runs (`멈춘 실행`) | Issues an agent or squad holds with no run going, whose last run failed or was cancelled |
 | Waiting on no blocker (`차단 이슈 없이 기다리는 이슈`) | Issues in `blocked` with no unfinished blocker, and their latest comment. Like a `coflight work wait` with only a reason and no `--on`, no issue finishing frees them |
-| Roadmap items for a person to close (`로드맵에서 빠져 사람이 닫을 항목`) | Item issues the roadmap no longer plans, which Coflight left because it cannot tell whether they were done or dropped, and which have no unfinished sub-issue. Sub-issues outside the gathered projects are not seen |
+| Roadmap items for a person to close (`로드맵에서 빠져 사람이 닫을 항목`) | Item issues the roadmap no longer plans and which have no unfinished sub-issue, left open by Coflight because it cannot tell whether they were done or dropped, or because a person keeps a dropped one in `backlog` or in a status of its project's own workflow. Sub-issues outside the gathered projects are not seen |
 | Issues naming the same scopes (`같은 범위를 내는 이슈`) | Pairs of issues naming the same scope, by the rules of scope notices, at least one of them with a snapshot. Whose scope it is stays undecided |
 
 ### The roadmap by area
 
-It sums up the item issues the roadmap still plans, by the area each records, those with none last as
-"영역 없음".
+It sums up the unfinished item issues, by the area each records, those with none last as "영역 없음". An
+item the roadmap dropped, or stopped listing without saying it was done, is not counted; one it says was
+done counts until its issue is closed.
 
 - Per area, how many are under way, waiting (`blocked`) and not started, and, when the roadmap is
   ordered, the next item (`다음 항목`): the one not started with the lowest place in its area.

@@ -178,6 +178,14 @@ pub(crate) enum Step {
         reopens: bool,
         sub_issues_open: bool,
     },
+    /// Its issue stays where it is though the roadmap's answer would close it, as `told` says. It
+    /// records that the item left when `records_left`, as for an item dropped, and its place in its
+    /// area goes, since only an item the roadmap plans has one.
+    Kept {
+        issue: Issue,
+        told: Told,
+        records_left: bool,
+    },
     Told(Told),
     Failed(String),
 }
@@ -681,11 +689,15 @@ impl Board<'_> {
                 to: to.clone(),
                 why,
             }),
-            Keep::Left(left) => Some(Step::Told(Told::Left {
-                issue: issue.key.clone(),
-                wanted: to.clone(),
-                left,
-            })),
+            Keep::Left(left) => Some(Step::Kept {
+                told: Told::Left {
+                    issue: issue.key.clone(),
+                    wanted: to.clone(),
+                    left,
+                },
+                records_left: why.records_left(),
+                issue: issue.clone(),
+            }),
         }
     }
 
@@ -882,7 +894,20 @@ impl Board<'_> {
                 )?;
                 self.multica
                     .set_metadata(&issue.id, LEFT_KEY, &self.now.to_string())?;
+                self.unplace(&issue)?;
                 Ok(Did::Noted(issue.key))
+            }
+            Step::Kept {
+                issue,
+                told,
+                records_left,
+            } => {
+                if records_left && !has_left(&issue) {
+                    self.multica
+                        .set_metadata(&issue.id, LEFT_KEY, &self.now.to_string())?;
+                }
+                self.unplace(&issue)?;
+                Ok(Did::Told(told))
             }
             Step::Told(told) => Ok(Did::Told(told)),
             Step::Failed(error) => Ok(Did::Failed(error)),
@@ -1012,6 +1037,15 @@ impl Board<'_> {
             for unlabelled in lacking {
                 self.multica.add_label(&unlabelled.id, &label)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Takes away the place `issue` records in its area, if any, as its item leaves the roadmap
+    /// while the issue stays open: only an item the roadmap plans has one.
+    fn unplace(&self, issue: &Issue) -> Result<(), MulticaError> {
+        if order_of(issue).is_some() {
+            self.multica.delete_metadata(&issue.id, ORDER_KEY)?;
         }
         Ok(())
     }
@@ -1463,7 +1497,7 @@ impl fmt::Display for Planning<'_> {
                 "the roadmap no longer plans it and cannot tell whether it was done or dropped: would note on {} that people close it.",
                 issue.key
             ),
-            Step::Told(told) => write!(f, "{told}"),
+            Step::Kept { told, .. } | Step::Told(told) => write!(f, "{told}"),
             Step::Failed(error) => write!(f, "failed: {error}"),
         }
     }
@@ -2037,6 +2071,70 @@ mod tests {
             ),
             (Some("accounts".to_owned()), vec!["Accounts".to_owned()])
         );
+    }
+
+    #[test]
+    fn an_item_issue_left_open_after_its_item_leaves_the_roadmap_gives_up_its_place() {
+        let board = Board::new();
+        declared(&board);
+        items_in_order(
+            &board,
+            &json!([
+                in_area("sign-in", "Sign-in", "Accounts"),
+                in_area("reset", "Reset", "Accounts"),
+                in_area("export", "Export", "Accounts")
+            ]),
+        );
+        said(&board);
+        for number in [20, 21] {
+            fs::write(
+                board
+                    .root
+                    .path()
+                    .join(format!("issues/issue-{number}/status")),
+                "backlog",
+            )
+            .unwrap();
+        }
+
+        // A person parked the first two; the roadmap cannot tell what became of the third.
+        items_in_order(
+            &board,
+            &json!([
+                {"state": "done", "key": "sign-in"},
+                {"state": "dropped", "key": "reset"},
+                {"state": "unknown", "key": "export"}
+            ]),
+        );
+        let told = said(&board);
+        assert!(
+            told.contains("would move APP-20 to `done`")
+                && told.contains("would move APP-21 to `cancelled`"),
+            "{told}"
+        );
+        let recorded = |number| {
+            (
+                board.read(number, "status"),
+                board.read(number, "meta-coflight.roadmap_area"),
+                board.read(number, "meta-coflight.roadmap_order"),
+                board.read(number, "meta-coflight.roadmap_left").is_some(),
+            )
+        };
+        let status = |status: &str| Some(status.to_owned());
+        let accounts = || Some("Accounts".to_owned());
+        // Only the item said done is not marked left, so the summary by area counts it until closed.
+        assert_eq!(
+            [recorded(20), recorded(21), recorded(22)],
+            [
+                (status("backlog"), accounts(), None, false),
+                (status("backlog"), accounts(), None, true),
+                (status("todo"), accounts(), None, true)
+            ]
+        );
+
+        let writes = board.writes();
+        said(&board);
+        assert_eq!(board.writes(), writes);
     }
 
     #[test]
