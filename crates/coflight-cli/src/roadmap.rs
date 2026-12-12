@@ -259,6 +259,10 @@ pub(crate) enum Field {
     Description,
     Refs,
     PlannedScopes,
+    /// Its area, which it records under [`AREA_KEY`].
+    Area,
+    /// Its place in its area, which it records under [`ORDER_KEY`].
+    Place,
 }
 
 /// Keeps the issues of the roadmap the checkout `git`'s repository declares, as `asked`, at `now`,
@@ -303,6 +307,7 @@ pub(crate) fn run(
     let items = listed(git, command, branch, &head, tracked.keys())?;
     let scopes = checked(&items, &tracked, contract.scopes.as_ref())?;
     let board = Board {
+        places: places(&items),
         multica,
         catalog: reads.catalog().clone(),
         repository: reads.repository().clone(),
@@ -495,6 +500,30 @@ fn checked(
     }
 }
 
+/// The place of each planned item among `items` in its area, by its key, counted from 1 in the
+/// order the roadmap lists them: none for an item in no area, and none at all when the roadmap does
+/// not say that it lists them in the order work takes them.
+fn places(items: &RoadmapItems) -> BTreeMap<String, u32> {
+    let mut places = BTreeMap::new();
+    if !items.ordered {
+        return places;
+    }
+    let mut counted: BTreeMap<&str, u32> = BTreeMap::new();
+    for item in &items.items {
+        if let RoadmapItem::Planned(PlannedItem {
+            key,
+            area: Some(area),
+            ..
+        }) = item
+        {
+            let place = counted.entry(area).or_default();
+            *place += 1;
+            places.insert(key.clone(), *place);
+        }
+    }
+    places
+}
+
 /// What a run reads once and writes through.
 struct Board<'a> {
     multica: &'a Multica,
@@ -504,6 +533,8 @@ struct Board<'a> {
     workflows: BTreeSet<ProjectId>,
     /// Where new items' issues are created.
     project: Project,
+    /// The place of each planned item in its area, by its key, when the roadmap is ordered.
+    places: BTreeMap<String, u32>,
     now: Timestamp,
 }
 
@@ -540,22 +571,20 @@ impl Board<'_> {
                         None => Step::Create(item),
                     },
                     [issue] if has_left(issue) => Step::Return {
-                        fields: if records_branch(issue) {
-                            Vec::new()
-                        } else {
-                            self.differences(issue, &item, scopes)
-                        },
+                        fields: self.differences(issue, &item, scopes),
                         issue: issue.clone(),
                         item,
                         reopen: false,
                     },
-                    [issue] if records_branch(issue) => {
-                        Step::Told(Told::Working(issue.key.clone()))
-                    }
-                    [issue] => Step::Align {
-                        fields: self.differences(issue, &item, scopes),
-                        issue: issue.clone(),
-                        item,
+                    [issue] => match self.differences(issue, &item, scopes) {
+                        fields if fields.is_empty() && records_branch(issue) => {
+                            Step::Told(Told::Working(issue.key.clone()))
+                        }
+                        fields => Step::Align {
+                            fields,
+                            issue: issue.clone(),
+                            item,
+                        },
                     },
                     shared => Step::Failed(format!(
                         "several unfinished issues keep it ({}); cancel all but one",
@@ -649,31 +678,45 @@ impl Board<'_> {
             .max_by_key(|issue| issue.number))
     }
 
-    /// What of `issue` differs from `item`, whose planned scopes are `scopes`.
+    /// What of `issue` differs from `item`, whose planned scopes are `scopes`: every field while
+    /// the issue records no branch, and once it records one, as the work's own issue, only the
+    /// item's area and its place there, which say where the roadmap puts the work rather than
+    /// what it is.
     fn differences(
         &self,
         issue: &Issue,
         item: &PlannedItem,
         scopes: Option<&BTreeSet<Scope>>,
     ) -> Vec<Field> {
-        let refs = refs_json(item);
-        let recorded_refs = match issue.metadata.get(REFS_KEY) {
-            Some(MetadataValue::String(json)) => Some(json.clone()),
-            _ => None,
-        };
-        let scopes = scopes.cloned().unwrap_or_default();
-        [
-            (Field::Title, issue.title != item.title),
-            (Field::Description, issue.description != described(item)),
-            (Field::Refs, recorded_refs != refs),
+        let mut differing = Vec::new();
+        if !records_branch(issue) {
+            let refs = refs_json(item);
+            let recorded_refs = match issue.metadata.get(REFS_KEY) {
+                Some(MetadataValue::String(json)) => Some(json.clone()),
+                _ => None,
+            };
+            let scopes = scopes.cloned().unwrap_or_default();
+            differing.extend([
+                (Field::Title, issue.title != item.title),
+                (Field::Description, issue.description != described(item)),
+                (Field::Refs, recorded_refs != refs),
+                (
+                    Field::PlannedScopes,
+                    planned_scopes::declaring(issue, scopes, self.now).changed,
+                ),
+            ]);
+        }
+        differing.extend([
+            (Field::Area, area_of(issue) != item.area.as_deref()),
             (
-                Field::PlannedScopes,
-                planned_scopes::declaring(issue, scopes, self.now).changed,
+                Field::Place,
+                order_of(issue) != self.places.get(&item.key).copied(),
             ),
-        ]
-        .into_iter()
-        .filter_map(|(field, differs)| differs.then_some(field))
-        .collect()
+        ]);
+        differing
+            .into_iter()
+            .filter_map(|(field, differs)| differs.then_some(field))
+            .collect()
     }
 
     /// Does what `step` asks, bringing an issue to its item's planned `scopes`.
@@ -785,13 +828,8 @@ impl Board<'_> {
                 cause,
             });
         }
-        let fields = if records_branch(&issue) {
-            Vec::new()
-        } else {
-            let fields = self.differences(&issue, item, scopes);
-            self.align(&issue, item, &fields, scopes)?;
-            fields
-        };
+        let fields = self.differences(&issue, item, scopes);
+        self.align(&issue, item, &fields, scopes)?;
         Ok(if adopted {
             Did::Adopted {
                 issue: issue.key,
@@ -861,6 +899,20 @@ impl Board<'_> {
                 scopes.cloned().unwrap_or_default(),
                 self.now,
             )?;
+        }
+        if fields.contains(&Field::Area) {
+            match &item.area {
+                Some(area) => self.multica.set_metadata(&issue.id, AREA_KEY, area)?,
+                None => self.multica.delete_metadata(&issue.id, AREA_KEY)?,
+            }
+        }
+        if fields.contains(&Field::Place) {
+            match self.places.get(&item.key) {
+                Some(place) => self
+                    .multica
+                    .set_metadata_number(&issue.id, ORDER_KEY, *place)?,
+                None => self.multica.delete_metadata(&issue.id, ORDER_KEY)?,
+            }
         }
         Ok(())
     }
@@ -1066,6 +1118,8 @@ impl Field {
             Self::Description => "description",
             Self::Refs => "refs",
             Self::PlannedScopes => "planned scopes",
+            Self::Area => "area",
+            Self::Place => "place in its area",
         }
     }
 }
@@ -1333,8 +1387,21 @@ mod tests {
         fs::write(board.root.path().join("items"), printed.to_string()).unwrap();
     }
 
+    /// Has the roadmap command print `items`, saying it lists each area's items in the order work
+    /// takes them.
+    fn items_in_order(board: &Board, items: &serde_json::Value) {
+        let printed = json!({"version": RoadmapItems::VERSION, "ordered": true, "items": items});
+        fs::write(board.root.path().join("items"), printed.to_string()).unwrap();
+    }
+
     fn planned(key: &str, title: &str) -> serde_json::Value {
         json!({"state": "planned", "key": key, "title": title, "source": format!("https://example.com/roadmap.md#{key}")})
+    }
+
+    fn in_area(key: &str, title: &str, area: &str) -> serde_json::Value {
+        let mut item = planned(key, title);
+        item["area"] = json!(area);
+        item
     }
 
     fn kept(board: &Board, dry_run: bool) -> Result<Kept, RoadmapError> {
@@ -1424,6 +1491,108 @@ mod tests {
         );
         assert_eq!(board.writes(), writes);
         assert_eq!(tracked_keys(&board), "reset\nsign-in\n");
+    }
+
+    #[test]
+    fn an_item_s_issue_records_its_area_and_its_place_there_and_rewrites_them_only_when_they_change()
+     {
+        let board = Board::new();
+        declared(&board);
+        items_in_order(
+            &board,
+            &json!([
+                in_area("sign-in", "Sign-in", "Accounts"),
+                in_area("export", "Export", "Billing"),
+                in_area("reset", "Reset", "Accounts"),
+                planned("search", "Search")
+            ]),
+        );
+        said(&board);
+        let recorded = |number| {
+            (
+                board.read(number, "meta-coflight.roadmap_area"),
+                board.read(number, "meta-coflight.roadmap_order"),
+            )
+        };
+        let some = |value: &str| Some(value.to_owned());
+        assert_eq!(
+            [recorded(20), recorded(21), recorded(22), recorded(23)],
+            [
+                (some("Accounts"), some("1")),
+                (some("Billing"), some("1")),
+                (some("Accounts"), some("2")),
+                (None, None)
+            ]
+        );
+
+        // Read back as recorded, the place as a number, nothing is written again.
+        let writes = board.writes();
+        assert_eq!(
+            said(&board),
+            "`sign-in`: APP-20 is as the item says.\n`export`: APP-21 is as the item says.\n`reset`: APP-22 is as the item says.\n`search`: APP-23 is as the item says.\n"
+        );
+        assert_eq!(board.writes(), writes);
+
+        items_in_order(
+            &board,
+            &json!([
+                in_area("reset", "Reset", "Accounts"),
+                in_area("export", "Export", "Billing"),
+                in_area("sign-in", "Sign-in", "Accounts"),
+                in_area("search", "Search", "Billing")
+            ]),
+        );
+        assert_eq!(
+            kept(&board, true).unwrap().to_string(),
+            "Nothing was written (--dry-run):\n`reset`: would bring the place in its area of APP-22 to the item.\n`export`: APP-21 is as the item says.\n`sign-in`: would bring the place in its area of APP-20 to the item.\n`search`: would bring the area and place in its area of APP-23 to the item.\n"
+        );
+        said(&board);
+        assert_eq!(
+            [recorded(20), recorded(21), recorded(22), recorded(23)],
+            [
+                (some("Accounts"), some("2")),
+                (some("Billing"), some("1")),
+                (some("Accounts"), some("1")),
+                (some("Billing"), some("2"))
+            ]
+        );
+
+        // A roadmap that no longer says its order gives no place, and an item that leaves its area
+        // records none. An issue that records a branch keeps following its item's area.
+        fs::write(
+            board
+                .root
+                .path()
+                .join("issues/issue-21/meta-coflight.branch"),
+            "feature/export",
+        )
+        .unwrap();
+        items(
+            &board,
+            &json!([
+                in_area("reset", "Reset", "Accounts"),
+                in_area("export", "Export again", "Accounts"),
+                planned("sign-in", "Sign-in"),
+                in_area("search", "Search", "Billing")
+            ]),
+        );
+        assert_eq!(
+            said(&board),
+            "`reset`: brought the place in its area of APP-22 to the item.\n`export`: brought the area and place in its area of APP-21 to the item.\n`sign-in`: brought the area and place in its area of APP-20 to the item.\n`search`: brought the place in its area of APP-23 to the item.\n"
+        );
+        assert_eq!(
+            [recorded(20), recorded(21), recorded(22), recorded(23)],
+            [
+                (None, None),
+                (some("Accounts"), None),
+                (some("Accounts"), None),
+                (some("Billing"), None)
+            ]
+        );
+        assert_eq!(board.read(21, "title"), some("Export"));
+        assert!(
+            said(&board).contains("`export`: APP-21 records a branch, so its work keeps it.\n")
+        );
     }
 
     #[test]

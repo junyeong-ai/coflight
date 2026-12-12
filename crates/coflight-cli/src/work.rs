@@ -1285,8 +1285,8 @@ pub(crate) mod tests {
     /// A `multica` signed in as the member `profile` holds, whose issues are the folders
     /// `issues/<id>`, each holding its `key`, `number`, `title`, `status` and, when it has them,
     /// `description`, `project`, `blocked-by` (a key to a line), `pr-auto-complete`, `assignee` (a
-    /// member's user id) or `assignee-agent` (an agent's id) and its metadata as `meta-<key>`. A
-    /// listing filters them by the
+    /// member's user id) or `assignee-agent` (an agent's id) and its metadata as `meta-<key>`, a
+    /// string unless `numeric-<key>` marks it a number. A listing filters them by the
     /// statuses, project and metadata it names, and `issue children` lists those whose `parent` is the
     /// issue. A comment is saved as the issue's `comment-<n>`
     /// unless its idempotency key was given before, and refused once while `refuse-comment` is there. A status move and a saved comment are the issue's timeline, in the order they came. Each call is appended to `calls`; each metadata
@@ -1307,7 +1307,12 @@ meta() {
   printf '{'
   for file in "$1"/meta-*; do
     [ -f "$file" ] || continue
-    printf '%s"%s": "%s"' "$sep" "${file##*/meta-}" "$(esc "$file")"
+    field="${file##*/meta-}"
+    if [ -f "$1/numeric-$field" ]; then
+      printf '%s"%s": %s' "$sep" "$field" "$(cat "$file")"
+    else
+      printf '%s"%s": "%s"' "$sep" "$field" "$(esc "$file")"
+    fi
     sep=', '
   done
   printf '}'
@@ -1457,13 +1462,14 @@ case "$1 $2" in
     case "$3" in
       set)
         printf '%s' "$8" > "$i/meta-$6"
+        if [ "${10}" = number ]; then touch "$i/numeric-$6"; else rm -f "$i/numeric-$6"; fi
         if [ "$6" = coflight.branch ] && [ -f "$dir/race" ]; then
           other="$dir/issues/$(cat "$dir/race")"
           rm "$dir/race"
           printf '%s' "$8" > "$other/meta-coflight.branch"
           cp "$i/meta-coflight.repository" "$other/"
         fi ;;
-      delete) rm -f "$i/meta-$6" ;;
+      delete) rm -f "$i/meta-$6" "$i/numeric-$6" ;;
     esac ;;
   "issue comment")
     [ "$3" = add ] || { echo "unexpected: $*" >&2; exit 1; }
