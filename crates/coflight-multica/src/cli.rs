@@ -1025,6 +1025,32 @@ impl Multica {
         key: &str,
         value: &str,
     ) -> Result<(), MulticaError> {
+        self.put_metadata(issue, key, value, "string")
+    }
+
+    /// Records the number `value` under `key` in `issue`'s metadata.
+    ///
+    /// # Errors
+    ///
+    /// As [`Multica::set_metadata`].
+    pub fn set_metadata_number(
+        &self,
+        issue: &IssueId,
+        key: &str,
+        value: u32,
+    ) -> Result<(), MulticaError> {
+        self.put_metadata(issue, key, &value.to_string(), "number")
+    }
+
+    /// Records `value` under `key` in `issue`'s metadata as the kind `kind`, which the CLI takes
+    /// rather than guessing it from the value.
+    fn put_metadata(
+        &self,
+        issue: &IssueId,
+        key: &str,
+        value: &str,
+        kind: &str,
+    ) -> Result<(), MulticaError> {
         let args = [
             "issue",
             "metadata",
@@ -1035,7 +1061,7 @@ impl Multica {
             "--value",
             value,
             "--type",
-            "string",
+            kind,
             "--output",
             "json",
         ];
