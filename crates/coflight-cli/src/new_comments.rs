@@ -184,7 +184,8 @@ pub(crate) enum ReadError {
 /// late the write commits, so an issue whose revision is still what the listing before that read
 /// said holds no comment that read did not see. Its activity would not do: Multica keeps the later
 /// of the two times when a write that began earlier commits after a later one. An issue the
-/// listing does not hold is read.
+/// listing does not hold is passed over by the revision it was read with itself, and one a
+/// question was asked on is read.
 ///
 /// It also holds the issues of roadmap items, among which a sub-issue's read finds its parent's: an
 /// item issue records the repository while it is unfinished.
@@ -312,8 +313,9 @@ fn read_one(
         Some(position) => position,
         None => start(&multica.timeline(&issue.id)?),
     };
-    // An item issue read by itself, out of the listing, gives its own revision.
-    let known = on_item.and(issue.revision);
+    // Every issue read here was read from Multica just now, so its own revision serves where the
+    // listing lacks it.
+    let known = issue.revision;
     let listed = if listing.quiet(issue.id.as_ref(), known, &position.revisions) {
         None
     } else {
@@ -563,24 +565,26 @@ impl fmt::Display for WorktreeComments {
     }
 }
 
-/// The new comments of the issue each worktree's branch records: the worktree of `git` alone, or
-/// every worktree of its clone when `every` is set, read with what one listing of the unfinished
-/// issues that record the repository says of their activity. A worktree on no branch, or on one no
-/// issue records, holds none. A worktree that cannot be read does not keep the others from it.
+/// The new comments of the issue each worktree's branch records: the worktree of `git` alone, as
+/// [`of_checkout`] reads it, or every worktree of its clone when `every` is set, read with what one
+/// listing of the unfinished issues that record the repository says of their activity. A worktree
+/// on no branch, or on one no issue records, holds none. A worktree that cannot be read does not
+/// keep the others from it.
 pub(crate) fn of_worktrees(
     git: &Git,
     multica: &Multica,
     every: bool,
 ) -> Result<WorktreeComments, ReadError> {
+    if !every {
+        return Ok(WorktreeComments(vec![(
+            git.root().to_path_buf(),
+            of_checkout(git, multica),
+        )]));
+    }
     let recorded = Recorded::read(git, multica)?;
     let mut items_read = BTreeSet::new();
-    let roots = if every {
-        git.worktrees()?
-    } else {
-        vec![git.root().to_path_buf()]
-    };
     Ok(WorktreeComments(
-        roots
+        git.worktrees()?
             .into_iter()
             .filter(|root| root.is_dir())
             .map(|root| {
@@ -595,18 +599,31 @@ pub(crate) fn of_worktrees(
     ))
 }
 
-/// The new comments of the issue the branch of the checkout `git` records, as
-/// [`of_worktrees`] reads them for one worktree, or `None` when it is on no branch or on one no
-/// issue records.
+/// The new comments of the issue the branch of the checkout `git` records, or `None` when it is on
+/// no branch or on one no issue records. The issue is found by the branch alone and read with no
+/// listing, so the read costs the same however many unfinished issues record the repository.
 pub(crate) fn of_checkout(
     git: &Git,
     multica: &Multica,
 ) -> Result<Option<IssueComments>, ReadError> {
-    Recorded::read(git, multica)?.issue_comments(multica, git, &mut BTreeSet::new())
+    let Some(issue) = issue_branch::of_checkout(git, multica)? else {
+        return Ok(None);
+    };
+    let unread = read_new_once(
+        git,
+        multica,
+        &issue,
+        &Listing::default(),
+        &mut BTreeSet::new(),
+    )?;
+    Ok(Some(IssueComments {
+        key: issue.key,
+        unread,
+    }))
 }
 
 /// What one listing of the unfinished issues that record a clone's repository says, which the
-/// reads of its worktrees share.
+/// reads of its worktrees share when every worktree is read.
 struct Recorded {
     repository: RepositoryIdentity,
     catalog: StatusCatalog,
@@ -895,10 +912,11 @@ mod tests {
 
     use super::*;
 
-    /// A `multica` that lists the issues recording a repository as `recording.json`, no issue for
-    /// a branch, an issue as `issue-<id>.json`, a timeline as `timeline-<id>.json` or none, the
-    /// comments since a time as `since-<id>.json` or none, and the members as Lee alone. Each call
-    /// is appended to `calls`.
+    /// A `multica` that lists the issues recording a repository as `recording.json`, failing
+    /// without it, the issues recording a branch as `branch-<branch, its / as ->.json` or none, an
+    /// issue as `issue-<id>.json`, a timeline as `timeline-<id>.json` or none, the comments since a
+    /// time as `since-<id>.json` or none, and the members as Lee alone. Each call is appended to
+    /// `calls`.
     pub(super) const FAKE_MULTICA: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 echo "$*" >> "$dir/calls"
@@ -907,7 +925,9 @@ case "$1 $2 $3" in
   "issue list "*)
     case "$*" in
       *coflight.repository=*) cat "$dir/recording.json" ;;
-      *) printf '{"issues": [], "has_more": false}' ;;
+      *coflight.branch=*)
+        branch="$(printf '%s' "$*" | sed 's/.*coflight\.branch=""\([^"]*\)"".*/\1/' | tr / -)"
+        cat "$dir/branch-$branch.json" 2>/dev/null || printf '{"issues": [], "has_more": false}' ;;
     esac ;;
   "issue get "*) cat "$dir/issue-$3.json" ;;
   "issue timeline "*) cat "$dir/timeline-$3.json" 2>/dev/null || echo '[]' ;;
@@ -980,20 +1000,29 @@ esac
         work
     }
 
-    /// Lists APP-1, last active at `first`, and APP-2, last active at `second`, as the unfinished
-    /// issues recording the repository.
+    /// Lists APP-1, at the revision `first`, and APP-2, at `second`, as the unfinished issues
+    /// recording the repository, and each as the issue recording its branch.
     pub(super) fn list_recording(root: &Path, first: u64, second: u64) {
         let issue = |number: u32, revision: u64| {
             serde_json::json!({"id": format!("issue-{number}"), "identifier": format!("APP-{number}"), "number": number, "title": "", "description": null,
                 "status": "todo", "project_id": null, "revision": revision,
                 "metadata": {"coflight.branch": format!("coflight/APP-{number}")}})
         };
+        let listed = |issues: &[serde_json::Value]| {
+            serde_json::json!({"issues": issues, "has_more": false}).to_string()
+        };
         fs::write(
             root.join("recording.json"),
-            serde_json::json!({"issues": [issue(1, first), issue(2, second)], "has_more": false})
-                .to_string(),
+            listed(&[issue(1, first), issue(2, second)]),
         )
         .unwrap();
+        for (number, revision) in [(1, first), (2, second)] {
+            fs::write(
+                root.join(format!("branch-coflight-APP-{number}.json")),
+                listed(&[issue(number, revision)]),
+            )
+            .unwrap();
+        }
     }
 
     #[test]
@@ -1162,6 +1191,46 @@ esac
             "{shown}"
         );
         read.mark_read().unwrap();
+    }
+
+    #[test]
+    fn reading_one_worktree_finds_its_issue_by_its_branch_without_listing_the_repository_s_issues()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        clone_with_two_issue_worktrees(root);
+        list_recording(root, 1, 1);
+        // Listing the unfinished issues that record the repository fails from here on.
+        fs::remove_file(root.join("recording.json")).unwrap();
+        fs::write(
+            root.join("since-issue-1.json"),
+            serde_json::json!([by_lee("c1", "2026-12-04T10:01:00Z")]).to_string(),
+        )
+        .unwrap();
+        let multica = root.join("multica");
+        fs::write(&multica, FAKE_MULTICA).unwrap();
+        fs::set_permissions(&multica, fs::Permissions::from_mode(0o755)).unwrap();
+        let multica = Multica::new(multica);
+        let one = Git::discover(&root.join("one")).unwrap();
+
+        let checkout = of_checkout(&one, &multica)
+            .unwrap()
+            .expect("APP-1 records the branch");
+        assert_eq!(
+            (
+                checkout.key.clone(),
+                heard_ids(checkout.unread.heard().to_vec())
+            ),
+            (IssueKey::from("APP-1"), vec!["c1".to_owned()])
+        );
+        drop(checkout);
+        let worktree = of_worktrees(&one, &multica, false).unwrap();
+        let shown = worktree.to_string();
+        worktree.mark_read().unwrap();
+        assert_eq!(
+            shown,
+            "New comments on APP-1 that this checkout has not read, oldest first:\n\n- c1 by Lee at 2026-12-04T10:01:00Z:\n  c1\n"
+        );
     }
 
     /// A checkout at `root/work` and a `multica` beside it, which give an issue's comments since a
