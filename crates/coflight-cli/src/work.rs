@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use coflight_contract::{LeftReason, WorkOutcome, WorkSkip, WorkedIssue};
+use coflight_contract::{CommitSha, LeftReason, WorkOutcome, WorkSkip, WorkedIssue};
 use coflight_multica::{
     Issue, IssueId, IssueKey, IssueUpdate, Multica, MulticaError, Named, NewAssignee, NewIssue,
     OnMerge, Project, ProjectId, RunStart, StatusCatalog, StatusCategory, StatusKey, UserId,
@@ -38,7 +38,7 @@ pub(crate) struct Call {
     /// One line for the people following the issue, which its comment's first line carries.
     pub(crate) message: Option<String>,
     /// The commit the work is at.
-    pub(crate) commit: Option<String>,
+    pub(crate) commit: Option<CommitSha>,
 }
 
 /// What a call asks of the issue.
@@ -184,6 +184,10 @@ pub(crate) enum WorkError {
         "no unfinished issue records the branch `{0}`: name one with --issue <key>, or create one with --title <title>"
     )]
     NothingToStart(String),
+    #[error(
+        "--commit `{0}` names no commit in this checkout: give a revision it has, such as `HEAD` or a commit's hash"
+    )]
+    UnknownCommit(String),
     #[error("the branch `{branch}` is recorded by {recorded}, not by the issue --issue names")]
     BranchRecordedByAnother { branch: String, recorded: IssueKey },
     #[error(
@@ -1011,7 +1015,7 @@ impl Said<'_> {
             issue.id.as_ref(),
             call.verb.name(),
             call.message.as_deref().unwrap_or_default(),
-            call.commit.as_deref().unwrap_or_default(),
+            call.commit.as_ref().map_or("", AsRef::as_ref),
         );
         match &call.verb {
             Verb::Review {
@@ -1080,7 +1084,7 @@ impl fmt::Display for Said<'_> {
             facts.push(format!("branch: `{from}`에서 `{to}`로 옮겼습니다."));
         }
         if let Some(commit) = &call.commit {
-            facts.push(format!("commit: `{commit}`"));
+            facts.push(format!("commit: `{}`", commit.short()));
         }
         match &call.verb {
             Verb::Review {
@@ -1868,7 +1872,7 @@ esac
         let board = Board::new();
         board.issue(7, "in_progress", Some(BRANCH));
         let review = Call {
-            commit: Some("abc1234".to_owned()),
+            commit: CommitSha::parse("abc1234def5678901234567890abcdef12345678"),
             ..call(Verb::Review {
                 round: Some(1),
                 pull_request: None,
@@ -2263,7 +2267,7 @@ esac
             }
         );
         let review = Call {
-            commit: Some("abc1234".to_owned()),
+            commit: CommitSha::parse("abc1234def5678901234567890abcdef12345678"),
             ..call(Verb::Review {
                 round: Some(1),
                 pull_request: None,
@@ -2309,7 +2313,10 @@ esac
             ],
             "{comments:#?}"
         );
-        assert!(comments[1].contains("- commit: `abc1234`"), "{comments:#?}");
+        assert!(
+            comments[1].contains("- commit: `abc1234def56`"),
+            "{comments:#?}"
+        );
         assert!(
             comments[2].contains("- pull request: https://git.example.com/app/pull/7"),
             "{comments:#?}"

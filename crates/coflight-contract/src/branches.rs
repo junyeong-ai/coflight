@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::CommitSha;
 use crate::problem::{
     self, Entry, JsonError, Keyed, Pointer, Problem, Repeats, Rule, is_http_url, is_line, is_word,
 };
@@ -34,9 +35,8 @@ pub enum BranchFact {
         /// review asked to change.
         #[schemars(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))]
         message: Option<String>,
-        /// The commit the line is about.
-        #[schemars(regex(pattern = r"^\S+$"))]
-        commit: Option<String>,
+        /// The commit the line is about, by its full hash.
+        commit: Option<CommitSha>,
     },
     /// The work is handed over for review, or reviewed and waiting to land: `in_review`, as
     /// `coflight work review`.
@@ -54,9 +54,8 @@ pub enum BranchFact {
         /// round found or that it approved the work.
         #[schemars(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))]
         message: Option<String>,
-        /// The commit under review.
-        #[schemars(regex(pattern = r"^\S+$"))]
-        commit: Option<String>,
+        /// The commit under review, by its full hash.
+        commit: Option<CommitSha>,
     },
     /// The work waits on other issues or on what the message says: `blocked`, as
     /// `coflight work wait`.
@@ -71,9 +70,8 @@ pub enum BranchFact {
         #[serde(default)]
         #[schemars(inner(regex(pattern = r"^\S+$")))]
         on: Vec<String>,
-        /// The commit the line is about.
-        #[schemars(regex(pattern = r"^\S+$"))]
-        commit: Option<String>,
+        /// The commit the line is about, by its full hash.
+        commit: Option<CommitSha>,
     },
     /// The work landed: its snapshot and scope notices are withdrawn and it is moved to `done`, as
     /// `coflight work land`, which closes the issue of the roadmap item it goes under too once the
@@ -90,9 +88,8 @@ pub enum BranchFact {
         /// work changed for them.
         #[schemars(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))]
         message: Option<String>,
-        /// The commit that landed it.
-        #[schemars(regex(pattern = r"^\S+$"))]
-        commit: Option<String>,
+        /// The commit that landed it, by its full hash.
+        commit: Option<CommitSha>,
     },
     /// The work was dropped, as git records: its snapshot and scope notices are withdrawn and it is
     /// moved to `cancelled`, as `coflight work drop`.
@@ -104,9 +101,8 @@ pub enum BranchFact {
         /// work was dropped.
         #[schemars(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))]
         message: Option<String>,
-        /// The commit that records it.
-        #[schemars(regex(pattern = r"^\S+$"))]
-        commit: Option<String>,
+        /// The commit that records it, by its full hash.
+        commit: Option<CommitSha>,
     },
     /// The repository cannot tell, as for a branch this checkout does not have: nothing is written,
     /// so the issue stays as people or another checkout left it.
@@ -142,18 +138,14 @@ impl BranchFact {
                 format!("the branch {branch:?} is empty or holds whitespace"),
             ));
         }
-        let (message, commit, pull_request, on): (Option<&str>, _, _, &[String]) = match self {
-            Self::Working {
-                message, commit, ..
+        let (message, pull_request, on): (Option<&str>, _, &[String]) = match self {
+            Self::Working { message, .. } | Self::Dropped { message, .. } => {
+                (message.as_deref(), None, &[])
             }
-            | Self::Dropped {
-                message, commit, ..
-            } => (message.as_deref(), commit.as_deref(), None, &[]),
             Self::Review {
                 round,
                 pull_request,
                 message,
-                commit,
                 ..
             } => {
                 if *round == Some(0) {
@@ -163,44 +155,21 @@ impl BranchFact {
                         format!("`{branch}` has the round 0; rounds count from 1"),
                     ));
                 }
-                (
-                    message.as_deref(),
-                    commit.as_deref(),
-                    pull_request.as_deref(),
-                    &[],
-                )
+                (message.as_deref(), pull_request.as_deref(), &[])
             }
-            Self::Waiting {
-                message,
-                on,
-                commit,
-                ..
-            } => (Some(message.as_str()), commit.as_deref(), None, on),
+            Self::Waiting { message, on, .. } => (Some(message.as_str()), None, on),
             Self::Landed {
                 pull_request,
                 message,
-                commit,
                 ..
-            } => (
-                message.as_deref(),
-                commit.as_deref(),
-                pull_request.as_deref(),
-                &[],
-            ),
-            Self::Unknown { .. } => (None, None, None, &[]),
+            } => (message.as_deref(), pull_request.as_deref(), &[]),
+            Self::Unknown { .. } => (None, None, &[]),
         };
         if message.is_some_and(|line| !is_line(line)) {
             problems.push(entry.problem(
                 Rule::BlankOrMultiline,
                 vec![at.field("message")],
                 format!("`{branch}` has a message that is blank or more than one line"),
-            ));
-        }
-        if let Some(commit) = commit.filter(|commit| !is_word(commit)) {
-            problems.push(entry.problem(
-                Rule::EmptyOrWhitespace,
-                vec![at.field("commit")],
-                format!("`{branch}` has the commit {commit:?}, which is empty or holds whitespace"),
             ));
         }
         if let Some(url) = pull_request.filter(|url| !is_http_url(url)) {
@@ -376,6 +345,10 @@ mod tests {
                 r#"{"version": 1, "branches": [{"state": "waiting", "branch": "a"}]}"#,
                 "missing field `message`",
             ),
+            (
+                r#"{"version": 1, "branches": [{"state": "landed", "branch": "a", "commit": "HEAD"}]}"#,
+                "`HEAD` is not a full commit hash",
+            ),
         ] {
             let error = BranchFacts::parse(text).unwrap_err().to_string();
             assert!(error.contains(refused), "{error}");
@@ -404,7 +377,7 @@ mod tests {
 
         let facts = BranchFacts::parse(
             r#"{"version": 1, "branches": [
-                {"state": "landed", "branch": "feature/audit", "pull_request": "https://example.com/pr/12", "commit": "4b1c2e9"},
+                {"state": "landed", "branch": "feature/audit", "pull_request": "https://example.com/pr/12", "commit": "4b1c2e9d0a6f3e8b7c5d4a3f2e1b0c9d8e7f6a5b"},
                 {"state": "unknown", "branch": "feature/spike"}
             ]}"#,
         )

@@ -246,6 +246,25 @@ impl Git {
             .map(str::to_owned))
     }
 
+    /// The commit `revision` names in this repository, such as `HEAD`, a branch or a shortened hash,
+    /// or `None` when it names none or more than one.
+    pub(crate) fn commit(&self, revision: &str) -> Result<Option<CommitSha>, GitError> {
+        let reference = format!("{revision}^{{commit}}");
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            reference.as_str(),
+        ];
+        let output = self.call(&args, None)?;
+        match output.status.code() {
+            Some(0) => sha(&args, output).map(Some),
+            Some(1) => Ok(None),
+            _ => Err(failed(&args, &output)),
+        }
+    }
+
     /// The commit the remote's `branch` is at, as last fetched.
     pub(crate) fn fetched_head(&self, branch: &str) -> Result<CommitSha, GitError> {
         let reference = format!("{}^{{commit}}", remote_ref(branch));
@@ -549,6 +568,35 @@ mod tests {
             .worktrees()
             .unwrap();
         assert_eq!(roots, [root.path().join("work").canonicalize().unwrap()]);
+    }
+
+    #[test]
+    fn a_revision_resolves_to_its_commit_s_full_hash_and_one_naming_no_commit_to_none() {
+        let root = tempfile::tempdir().unwrap();
+        git(root.path(), &["init", "--quiet", "--initial-branch=main"]);
+        git(
+            root.path(),
+            &[
+                "-c",
+                "user.name=Someone",
+                "-c",
+                "user.email=someone@example.com",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--message",
+                "start",
+            ],
+        );
+        let repository = Git::discover(root.path()).unwrap();
+        let start = head(root.path());
+
+        for revision in ["HEAD", "main", start.short()] {
+            assert_eq!(repository.commit(revision).unwrap(), Some(start.clone()));
+        }
+        for revision in ["no-such-branch", "HEAD~1", "-x"] {
+            assert_eq!(repository.commit(revision).unwrap(), None, "{revision}");
+        }
     }
 
     #[test]

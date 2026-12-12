@@ -37,6 +37,7 @@ use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use coflight_contract::CommitSha;
 use coflight_multica::{DocId, IssueKey, Multica, RunContext};
 use jiff::tz::TimeZone;
 
@@ -566,7 +567,9 @@ pub struct WorkArgs {
     /// written and the call says why. The branch is read once.
     #[arg(long, value_name = "BRANCH", global = true)]
     branch: Option<String>,
-    /// The commit the work is at, recorded in the comment.
+    /// The commit the work is at, recorded in the comment: a revision this checkout has, such as
+    /// `HEAD`, a branch or a shortened hash, which the comment records by its hash. A revision that
+    /// names no commit here is refused.
     #[arg(long, value_name = "COMMIT", global = true)]
     commit: Option<String>,
     /// How to print what was done.
@@ -729,7 +732,18 @@ impl BriefArgs {
 }
 
 impl WorkArgs {
-    fn call(&self) -> work::Call {
+    /// The commit --commit names, resolved in the checkout `git` reads.
+    fn commit(&self, git: &Git) -> Result<Option<CommitSha>, work::WorkError> {
+        let Some(revision) = &self.commit else {
+            return Ok(None);
+        };
+        match git.commit(revision)? {
+            Some(commit) => Ok(Some(commit)),
+            None => Err(work::WorkError::UnknownCommit(revision.clone())),
+        }
+    }
+
+    fn call(&self, commit: Option<CommitSha>) -> work::Call {
         let (verb, message) = match &self.verb {
             WorkVerb::Start {
                 issue,
@@ -789,7 +803,7 @@ impl WorkArgs {
             verb,
             expected_branch: self.branch.clone(),
             message,
-            commit: self.commit.clone(),
+            commit,
         }
     }
 }
@@ -810,7 +824,14 @@ pub fn work(args: &WorkArgs, out: &mut dyn Write) -> Result<(), WorkError> {
     let failing = |error: Box<dyn Error + Send + Sync>| WorkError(error);
     let dir = std::env::current_dir().map_err(|error| failing(error.into()))?;
     let git = Git::discover(&dir).map_err(|error| failing(error.into()))?;
-    let outcome = work::run(&git, &Multica::from_env(), &args.call(), RanIn::from_env());
+    let outcome = args.commit(&git).and_then(|commit| {
+        work::run(
+            &git,
+            &Multica::from_env(),
+            &args.call(commit),
+            RanIn::from_env(),
+        )
+    });
     match args.format {
         ReportFormat::Text => {
             let outcome = outcome.map_err(|error| failing(error.into()))?;
@@ -978,7 +999,7 @@ mod tests {
         use clap::Parser as _;
         let parsed =
             Work::try_parse_from(["coflight"].iter().chain(args)).map_err(|error| error.kind())?;
-        let work::Verb::Start(start) = parsed.work.call().verb else {
+        let work::Verb::Start(start) = parsed.work.call(None).verb else {
             panic!("not start");
         };
         Ok(start.description)
