@@ -397,12 +397,6 @@ fn tracked(recording: &[Issue]) -> BTreeMap<String, Vec<Issue>> {
     tracked
 }
 
-/// Whether `issue` records a branch, or a record that cannot be read: its work keeps it, and
-/// nothing of the item is written over it.
-fn records_branch(issue: &Issue) -> bool {
-    !matches!(issue_branch::recorded(issue), Ok(None))
-}
-
 /// The key of the item `issue` keeps, if it is an item issue.
 pub(crate) fn item_key(issue: &Issue) -> Option<&str> {
     match issue.metadata.get(ITEM_KEY) {
@@ -609,7 +603,10 @@ impl Board<'_> {
                     [issue] => {
                         let fields = self.differences(issue, &item, scopes);
                         let labels = self.labelling(issue, &item)?;
-                        if fields.is_empty() && labels.is_empty() && records_branch(issue) {
+                        if fields.is_empty()
+                            && labels.is_empty()
+                            && issue_branch::records_one(issue)
+                        {
                             Step::Told(Told::Working(issue.key.clone()))
                         } else {
                             Step::Align {
@@ -638,7 +635,8 @@ impl Board<'_> {
                         finished => Some(Step::Note {
                             issue: issue.clone(),
                             key: key.clone(),
-                            reopens: !records_branch(issue) && !self.follows_workflow(issue),
+                            reopens: !issue_branch::records_one(issue)
+                                && !self.follows_workflow(issue),
                             sub_issues_open: finished == SubIssues::Open,
                         }),
                     });
@@ -690,7 +688,7 @@ impl Board<'_> {
     /// without the roadmap saying it was done, so it was closed as dropped or by people who could not
     /// tell either, and no branch or workflow of its own keeps it.
     fn reopens(&self, issue: &Issue) -> bool {
-        has_left(issue) && !records_branch(issue) && !self.follows_workflow(issue)
+        has_left(issue) && !issue_branch::records_one(issue) && !self.follows_workflow(issue)
     }
 
     /// The latest finished issue of this repository that kept the item `key`, if people ended one.
@@ -723,7 +721,7 @@ impl Board<'_> {
         scopes: Option<&BTreeSet<Scope>>,
     ) -> Vec<Field> {
         let mut differing = Vec::new();
-        if !records_branch(issue) {
+        if !issue_branch::records_one(issue) {
             let refs = refs_json(item);
             let recorded_refs = match issue.metadata.get(REFS_KEY) {
                 Some(MetadataValue::String(json)) => Some(json.clone()),
@@ -853,7 +851,7 @@ impl Board<'_> {
                 })
             }
             Step::Close { issue, to, why } => {
-                if records_branch(&issue) {
+                if issue_branch::records_one(&issue) {
                     publish::clear(reads, &issue)?;
                 }
                 if why.records_left() {
@@ -1072,7 +1070,7 @@ fn sub_issues_finished(
     catalog: &StatusCatalog,
     issue: &Issue,
 ) -> Result<SubIssues, MulticaError> {
-    if records_branch(issue) {
+    if issue_branch::records_one(issue) {
         return Ok(SubIssues::None);
     }
     let sub_issues = multica.sub_issues(&issue.id)?;
