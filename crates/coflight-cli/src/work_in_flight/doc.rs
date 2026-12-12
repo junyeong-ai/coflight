@@ -1,8 +1,8 @@
 //! The work in flight of a workspace as a Multica doc, for the people who follow the work: what
-//! waits on a person to decide first, then the issues under way by project, all in tables, since Multica's
-//! mobile app shows a Mermaid block as code. It ends with a marker the next write reads: the digest
-//! of what it says, so a gathering that found nothing new writes nothing, and the proof that
-//! Coflight wrote it, so a doc a person wrote is never replaced.
+//! waits on a person to decide first, then each project's roadmap by area, then the issues under way
+//! by project, all in tables, since Multica's mobile app shows a Mermaid block as code. It ends with
+//! a marker the next write reads: the digest of what it says, so a gathering that found nothing new
+//! writes nothing, and the proof that Coflight wrote it, so a doc a person wrote is never replaced.
 
 use std::fmt::Write as _;
 
@@ -12,7 +12,10 @@ use coflight_multica::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::{Decisions, Grouping, Listed, Projects, Recorded, Runs, SHOWN, Tracked, WorkInFlight};
+use super::{
+    Area, Decisions, Group, Grouping, Listed, Projects, Recorded, RoadmapByArea, Runs, SHOWN,
+    StartedItem, Tracked, WorkInFlight,
+};
 use crate::planned_scopes::Planned;
 use crate::snapshot::{self, Published, ScopesFrom};
 use crate::{marker, sha256};
@@ -122,7 +125,9 @@ fn heading(work: &WorkInFlight, zone: &TimeZone) -> String {
 }
 
 /// What the doc says of the work: the counts and whose view it is, what waits on a person to
-/// decide, the issues waiting on others, and the issues under way by project.
+/// decide, each project's roadmap by area, the issues waiting on others, and the issues under way
+/// by project. The roadmap comes before the issue-by-issue tables, so that a person who plans reads
+/// the shape of the work before its rows.
 fn body(work: &WorkInFlight, viewer: &User, zone: &TimeZone) -> String {
     let time = |at: Timestamp| local(at, zone);
     let decisions = work.decisions();
@@ -163,6 +168,7 @@ fn body(work: &WorkInFlight, viewer: &User, zone: &TimeZone) -> String {
         work.at.to_zoned_datetime(zone.clone()).strftime("%:z")
     );
     for_a_person(&mut body, &decisions, &time);
+    by_area(&mut body, work);
     table(
         &mut body,
         "## 다른 이슈를 기다리는 이슈",
@@ -248,6 +254,75 @@ fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Tim
             ]
         },
     );
+}
+
+/// The roadmap of each project that holds an item issue its roadmap plans: each area's counts and
+/// its next item, the items started by area, and how many issues recording a branch sit under no
+/// item issue. Items not started are counted, not listed: the board lists them.
+fn by_area(body: &mut String, work: &WorkInFlight) {
+    let roadmaps: Vec<(&Group, RoadmapByArea<'_>)> = work
+        .groups
+        .iter()
+        .filter_map(|group| work.roadmap_by_area(group).map(|roadmap| (group, roadmap)))
+        .collect();
+    if roadmaps.is_empty() {
+        return;
+    }
+    body.push_str("\n## 영역별 로드맵\n");
+    for (group, roadmap) in &roadmaps {
+        let _ = writeln!(body, "\n### {}\n", group_cell(&group.grouping));
+        let mut columns = vec!["영역", "진행 중", "기다림", "시작 전"];
+        let shows_next = roadmap.areas.iter().any(|area| area.next.is_some());
+        if shows_next {
+            columns.push("다음 항목");
+        }
+        every_row(body, &columns, &roadmap.areas, |area| {
+            let mut row = vec![
+                area_cell(area),
+                area.under_way.len().to_string(),
+                area.waiting.len().to_string(),
+                area.not_started.to_string(),
+            ];
+            if shows_next {
+                row.push(
+                    area.next
+                        .map_or_else(String::new, |item| issue_cell(&item.issue)),
+                );
+            }
+            row
+        });
+        let started: Vec<(&Area<'_>, &StartedItem<'_>)> = roadmap
+            .areas
+            .iter()
+            .flat_map(|area| {
+                area.under_way
+                    .iter()
+                    .chain(&area.waiting)
+                    .map(move |item| (area, item))
+            })
+            .collect();
+        if !started.is_empty() {
+            body.push('\n');
+            rows(
+                body,
+                &["영역", "시작한 항목", "상태", "끝나지 않은 하위 이슈"],
+                &started,
+                |(area, item)| {
+                    vec![
+                        area_cell(area),
+                        issue_cell(&item.tracked.issue),
+                        format!("`{}`", item.tracked.issue.status),
+                        item.unfinished_sub_issues.to_string(),
+                    ]
+                },
+            );
+        }
+        let _ = writeln!(
+            body,
+            "\nbranch를 기록한 이슈 중 항목 이슈 아래에 없는 이슈는 {}건입니다.",
+            roadmap.outside_items
+        );
+    }
 }
 
 /// A table of the unfinished issues of each project, and a line for each project named that has
@@ -414,13 +489,23 @@ fn table<T>(
 
 /// A table of `entries`, up to [`SHOWN`] rows, and how many more there are.
 fn rows<T>(body: &mut String, columns: &[&str], entries: &[T], row: impl Fn(&T) -> Vec<String>) {
-    let _ = writeln!(body, "| {} |", columns.join(" | "));
-    let _ = writeln!(body, "|{}", " --- |".repeat(columns.len()));
-    for entry in entries.iter().take(SHOWN) {
-        let _ = writeln!(body, "| {} |", row(entry).join(" | "));
-    }
+    every_row(body, columns, &entries[..entries.len().min(SHOWN)], row);
     if entries.len() > SHOWN {
         let _ = writeln!(body, "\n외 {}건", entries.len() - SHOWN);
+    }
+}
+
+/// A table of every one of `entries`, for a summary whose rows are all read.
+fn every_row<T>(
+    body: &mut String,
+    columns: &[&str],
+    entries: &[T],
+    row: impl Fn(&T) -> Vec<String>,
+) {
+    let _ = writeln!(body, "| {} |", columns.join(" | "));
+    let _ = writeln!(body, "|{}", " --- |".repeat(columns.len()));
+    for entry in entries {
+        let _ = writeln!(body, "| {} |", row(entry).join(" | "));
     }
 }
 
@@ -452,6 +537,10 @@ fn blocker_cell(blocker: &Blocker, gathered: bool) -> String {
         text.push_str(" (앞 단계)");
     }
     text
+}
+
+fn area_cell(area: &Area<'_>) -> String {
+    area.name.map_or_else(|| "영역 없음".to_owned(), cell)
 }
 
 fn group_cell(grouping: &Grouping) -> String {
@@ -610,7 +699,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::tests::{fake_multica, issue, write as write_json};
+    use super::super::tests::{fake_multica, issue, roadmap_in_areas, write as write_json};
     use super::*;
     use crate::agent_cli::tests::CLAUDE_ID;
 
@@ -820,6 +909,16 @@ mod tests {
         rest.find("\n#").map_or(rest, |end| &rest[..end])
     }
 
+    /// The part of `doc` from its `## ` heading `heading` up to the next `## ` heading.
+    fn part<'a>(doc: &'a str, heading: &str) -> &'a str {
+        let start = doc
+            .find(&format!("\n## {heading}\n"))
+            .unwrap_or_else(|| panic!("{heading} in {doc}"))
+            + 1;
+        let rest = &doc[start..];
+        rest[1..].find("\n## ").map_or(rest, |end| &rest[..=end])
+    }
+
     #[test]
     fn a_doc_puts_what_waits_on_a_person_first_and_only_counts_the_work_not_started() {
         let root = tempfile::tempdir().unwrap();
@@ -904,7 +1003,7 @@ mod tests {
                 && rows_in(sharing) == 2,
             "{shown}"
         );
-        let app = section(&shown, "### App\n");
+        let app = section(part(&shown, "프로젝트별 진행 중인 이슈"), "### App\n");
         assert!(
             app.contains("시작 전 이슈 4건은 표에 넣지 않았습니다.")
                 && app.contains("| [APP-4](mention://issue/issue-4) Work 4 | [APP-3](mention://issue/issue-3) Work 3 | `in_progress` |")
@@ -954,7 +1053,7 @@ mod tests {
         let viewer = multica.signed_in_user().unwrap();
         let shown = render(&work, &viewer, &TimeZone::UTC);
 
-        let app = section(&shown, "### App\n");
+        let app = section(part(&shown, "프로젝트별 진행 중인 이슈"), "### App\n");
         let row = |number: u32, status: &str| {
             format!(
                 "| [APP-{number}](mention://issue/issue-{number}) Work {number} |  | {status} |"
@@ -970,6 +1069,55 @@ mod tests {
                 && app.contains(&row(9, "`in_progress`"))
                 && app.matches("진행 중인 하위 이슈 없음").count() == 2,
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_doc_sums_up_each_roadmap_by_area_before_the_issues_and_lists_no_item_not_started() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = |ordered: bool| {
+            write_json(root, "issues.json", &roadmap_in_areas(ordered));
+            let work = super::super::gather(&multica, Projects::All).unwrap();
+            render(&work, &viewer, &TimeZone::UTC)
+        };
+
+        let ordered = shown(true);
+        assert_eq!(
+            part(&ordered, "영역별 로드맵"),
+            "## 영역별 로드맵\n\
+             \n\
+             ### App\n\
+             \n\
+             | 영역 | 진행 중 | 기다림 | 시작 전 | 다음 항목 |\n\
+             | --- | --- | --- | --- | --- |\n\
+             | Accounts | 1 | 0 | 2 | [APP-2](mention://issue/issue-2) Work 2 |\n\
+             | Billing | 0 | 1 | 1 | [APP-6](mention://issue/issue-6) Work 6 |\n\
+             | 영역 없음 | 0 | 0 | 1 |  |\n\
+             \n\
+             | 영역 | 시작한 항목 | 상태 | 끝나지 않은 하위 이슈 |\n\
+             | --- | --- | --- | --- |\n\
+             | Accounts | [APP-1](mention://issue/issue-1) Work 1 | `in_progress` | 2 |\n\
+             | Billing | [APP-4](mention://issue/issue-4) Work 4 | `blocked` | 0 |\n\
+             \n\
+             branch를 기록한 이슈 중 항목 이슈 아래에 없는 이슈는 2건입니다.\n",
+            "{ordered}"
+        );
+        assert!(
+            ordered.find("\n## 사람이 정할 일\n") < ordered.find("\n## 영역별 로드맵\n")
+                && ordered.find("\n## 영역별 로드맵\n")
+                    < ordered.find("\n## 프로젝트별 진행 중인 이슈\n"),
+            "{ordered}"
+        );
+
+        let unordered = shown(false);
+        assert!(
+            part(&unordered, "영역별 로드맵").contains(
+                "| 영역 | 진행 중 | 기다림 | 시작 전 |\n| --- | --- | --- | --- |\n| Accounts | 1 | 0 | 2 |\n"
+            ) && !unordered.contains("다음 항목"),
+            "{unordered}"
         );
     }
 

@@ -26,7 +26,7 @@ struct Cli {
 enum Command {
     /// Show the unfinished work of the Multica workspace you are signed in to: first what waits on
     /// a person to decide (runs that stopped, issues blocked on no issue, roadmap items left for a
-    /// person to close, issues naming the same scopes), then the
+    /// person to close, issues naming the same scopes), then each project's roadmap by area, the
     /// issues waiting on others and the issues under way by project, with how many have not
     /// started. Prints Markdown, or writes it to a Multica doc.
     WorkInFlight(coflight_cli::WorkInFlightArgs),
