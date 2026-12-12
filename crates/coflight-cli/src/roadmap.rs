@@ -768,7 +768,8 @@ impl Board<'_> {
     /// under it ask for, as [`Labelling`] says.
     fn labelling(&self, issue: &Issue, item: &PlannedItem) -> Labelling {
         let area = item.area.as_deref();
-        let left = area_of(issue).filter(|recorded| Some(*recorded) != area);
+        let left = area_of(issue)
+            .filter(|recorded| area.is_none_or(|area| !area_label::same(recorded, area)));
         if area.is_none() && left.is_none() {
             return Labelling::default();
         }
@@ -1979,6 +1980,27 @@ mod tests {
         assert_eq!(
             said(&board),
             "`sign-in`: APP-20 is as the item says.\n`export`: brought the area of APP-21 to the item and put the label `Billing` on APP-21.\n"
+        );
+    }
+
+    #[test]
+    fn an_area_renamed_only_in_case_is_recorded_as_the_roadmap_spells_it_and_keeps_its_label() {
+        let board = Board::new();
+        declared(&board);
+        items(&board, &json!([in_area("sign-in", "Sign-in", "Accounts")]));
+        said(&board);
+
+        items(&board, &json!([in_area("sign-in", "Sign-in", "accounts")]));
+        assert_eq!(
+            said(&board),
+            "`sign-in`: brought the area of APP-20 to the item.\n"
+        );
+        assert_eq!(
+            (
+                board.read(20, "meta-coflight.roadmap_area"),
+                board.labels(20)
+            ),
+            (Some("accounts".to_owned()), vec!["Accounts".to_owned()])
         );
     }
 

@@ -75,10 +75,11 @@ pub struct PlannedItem {
     /// changes, in words that need no code to follow.
     #[schemars(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))]
     pub title: String,
-    /// The area of the roadmap it belongs to, such as a product or a program, in one line, by the
-    /// name the people following the board know it by. Its issue and the sub-issues under it carry
-    /// a workspace label of that name. Absent, it belongs to none.
-    #[schemars(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))]
+    /// The area of the roadmap it belongs to, such as a product or a program, in one line with no
+    /// whitespace at either end, by the name the people following the board know it by. Its issue
+    /// and the sub-issues under it carry a workspace label of that name; names that differ only in
+    /// case are one label. Absent, it belongs to none.
+    #[schemars(regex(pattern = r"^\S([^\r\n]*\S)?$"))]
     pub area: Option<String>,
     /// The `http` or `https` URL of where the roadmap keeps it, which its issue links to as the
     /// place to change it.
@@ -289,12 +290,18 @@ impl PlannedItem {
                 format!("`{key}` has a title that is blank or more than one line"),
             ));
         }
-        if self.area.as_deref().is_some_and(|area| !is_line(area)) {
-            problems.push(entry.problem(
+        match self.area.as_deref() {
+            Some(area) if !is_line(area) => problems.push(entry.problem(
                 Rule::BlankOrMultiline,
                 vec![at.field("area")],
                 format!("`{key}` has an area that is blank or more than one line"),
-            ));
+            )),
+            Some(area) if area.trim() != area => problems.push(entry.problem(
+                Rule::SurroundingWhitespace,
+                vec![at.field("area")],
+                format!("`{key}` has an area that begins or ends with whitespace"),
+            )),
+            _ => {}
         }
         if !is_http_url(&self.source) {
             problems.push(entry.problem(
@@ -576,6 +583,7 @@ mod tests {
                 {"state": "done", "key": "export"},
                 {"state": "dropped", "key": "export"},
                 {"state": "done", "key": "audit", "reason": " "},
+                {"state": "planned", "key": "reset", "title": "Reset", "area": " Accounts", "source": "https://example.com"},
                 {"state": "dropped", "key": "import", "reason": "Replaced by\nthe new import."}
             ]}"#,
         ) else {
@@ -592,6 +600,7 @@ mod tests {
                 "`sign in` has the ref \"\", which is empty or holds whitespace",
                 "`export` is listed more than once",
                 "`audit` has a reason that is blank or more than one line",
+                "`reset` has an area that begins or ends with whitespace",
                 "`import` has a reason that is blank or more than one line",
             ]
         );

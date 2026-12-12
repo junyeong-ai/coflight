@@ -48,6 +48,9 @@ pub enum Rule {
     EmptyOrWhitespace,
     /// Text that must be one line is blank or more than one line, such as a title.
     BlankOrMultiline,
+    /// Text that names something begins or ends with whitespace, which Multica drops from a label's
+    /// name, such as an area.
+    SurroundingWhitespace,
     /// A URL is not an `http` or `https` one.
     NotHttpUrl,
     /// A list that needs an entry has none.

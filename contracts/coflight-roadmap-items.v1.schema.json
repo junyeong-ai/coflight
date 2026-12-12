@@ -71,8 +71,8 @@
           "description": "The roadmap plans it: its issue is created, or brought to it while the issue records no\nbranch.",
           "properties": {
             "area": {
-              "description": "The area of the roadmap it belongs to, such as a product or a program, in one line, by the\nname the people following the board know it by. Its issue and the sub-issues under it carry\na workspace label of that name. Absent, it belongs to none.",
-              "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$",
+              "description": "The area of the roadmap it belongs to, such as a product or a program, in one line with no\nwhitespace at either end, by the name the people following the board know it by. Its issue\nand the sub-issues under it carry a workspace label of that name; names that differ only in\ncase are one label. Absent, it belongs to none.",
+              "pattern": "^\\S([^\\r\\n]*\\S)?$",
               "type": [
                 "string",
                 "null"

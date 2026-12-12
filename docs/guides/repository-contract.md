@@ -139,6 +139,8 @@ timeout = "1m"
   following the board know it. Give it from the one place the repository keeps it; Coflight reads no
   title prefix or scope to find one. It becomes a workspace label of the same name on the item issue and
   the sub-issues under it ([Put the roadmap on the board](local-sessions.md#put-the-roadmap-on-the-board)).
+  A name has no whitespace at either end, and spell each area one way: Multica takes names that differ
+  only in case for one label.
 - `"ordered": true` says each area's items are listed in the order work takes them, so each item issue
   records its place in its area, counted from 1. Leave it out where the order is only the order rows were
   added: a place would state a priority nobody set.

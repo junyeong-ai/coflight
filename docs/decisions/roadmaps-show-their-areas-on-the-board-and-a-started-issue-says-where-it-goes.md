@@ -49,7 +49,8 @@ The session asked three questions, and the maintainer chose these answers:
 - A person who plans filters the board to their area with a saved view and reads one summary per
   project. Sub-issues carry the label too, so their titles are read by people who plan.
 - Repositories that share a workspace and an area name share its label; each project keeps its issues
-  apart.
+  apart. Multica takes names that differ only in case for one label and drops whitespace at either end,
+  so a roadmap spells each area one way, with no such whitespace.
 - Each repository's roadmap command gives `area`, and `ordered` where its order is the order of work;
   each `work start` that creates an issue passes `--parent` or `--no-parent`.
 
