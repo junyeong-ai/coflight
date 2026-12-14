@@ -13,8 +13,9 @@ A decision record says why something is built or decided this way, for a person 
   `accepted` once it holds), `created`.
 - Sections: `## Context` (who decided, when, and the question and answer that decided it),
   `## Decision`, `## Consequences`; `## Alternatives` and `## What would reopen it` when there are any.
-- A person's words and the questions and answer labels they were shown are quoted verbatim. A name of
-  another project or organization inside a quote is replaced by a bracketed description of it.
+- A person's words and the answer labels they chose from are quoted verbatim, and a question when it can
+  be. What they say of another repository or organization is cut with `[…]`, and a question that turns on
+  one is told as the need behind it: a bracketed description still records that repository.
 - A record says what holds now. One that a later decision changes is rewritten to what holds now and
   points to the record that changed it, without saying what changed; git keeps the old text.
 - A record states the decision, not its mechanism: a change in how a decision is carried out that leaves

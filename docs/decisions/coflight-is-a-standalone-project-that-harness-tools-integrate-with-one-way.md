@@ -30,11 +30,16 @@ the maintainer said:
 misses the rules a schema cannot hold, such as a key listed twice or a scope's prefix. Whether Coflight gives a command
 that judges them before landing exactly as it does when it reads them. Chosen: "둔다 (권장)"
 
+**No trace of another repository.** On 2026-12-14 the maintainer said:
+
+> […] 의존성 결합이 있으면 안돼. 코드나 주석, 문서, 커밋에  남기면 안돼
+
 ## Decision
 
-1. **Coflight is a standalone project.** Its code, comments, documents and commits name no other repository, its paths
-   or identifiers, and no organization's domain or address. They name only what Coflight runs on: Multica and the
-   agent CLIs.
+1. **Coflight is a standalone project.** Its code, comments, documents and commits neither name nor describe another
+   repository: not its paths or identifiers, how it works, what it asked for or what was counted in it, even with its
+   name left out. They carry no organization's domain or address. They name only what Coflight runs on: Multica and the
+   agent CLIs. What a repository's use shows is written as the need any repository could have.
 2. **Harness tools integrate with Coflight one way.**
    - Coflight publishes the repository contract, and the formats repository tooling exchanges with it, as public
      contracts.

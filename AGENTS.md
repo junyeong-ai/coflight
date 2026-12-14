@@ -44,9 +44,10 @@ before writing a fact again, and point to it instead.
 
 - **Find the sibling first.** Mirror the closest pattern here; say so when there is none.
 - **Couple to nothing but what Coflight runs on.** Multica and the agent CLIs (Claude Code, Codex) are
-  named. Any other repository is read for ideas only: nothing here names it, its paths or its identifiers.
-  No organization's domain, address or network detail appears in code, documents or commits; an example
-  uses `example.com`, and an issue key `APP-12`.
+  named. Code, documents and commits neither name nor describe any other repository: not its paths or
+  identifiers, how it works or what was counted in it. What its use shows is written as the need any
+  repository could have. No organization's domain, address or network detail appears in them either; an
+  example uses `example.com`, and an issue key `APP-12`.
 - **Small reversible steps.** Change one thing and commit it. Committing on a branch is pre-authorized;
   never commit on `main`.
 - **Implement as though it had always been this way.** Delete what a change replaces, update every
