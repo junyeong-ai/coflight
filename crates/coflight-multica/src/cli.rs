@@ -168,7 +168,7 @@ pub struct Issue {
     pub revision: Option<u64>,
     /// Its metadata: what tools record on it by key. Changing it leaves nothing on the timeline.
     pub metadata: BTreeMap<String, MetadataValue>,
-    /// The workspace labels on it. Putting one on or taking one off leaves nothing on the timeline.
+    /// The workspace labels on it. Putting one on or taking one off is recorded on the timeline.
     pub labels: Vec<Named<LabelId>>,
 }
 

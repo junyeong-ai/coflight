@@ -27,7 +27,7 @@ The `Avoid` column lists words that name the same concept and must not appear in
 | 차단 이슈 | blocker | `Blocker` | An issue another one waits on, set by hand (`--blocked-by`) or by an earlier stage among a parent's sub-issues. Multica starts no run of the waiting issue until its blockers are finished or dropped; the wait itself is the blocking relation (차단 관계). | |
 | 기다리는 이슈 | dependent | `Dependent` | An issue that waits on another: the other end of a blocker. | |
 | 타임라인 | timeline | `timeline` | An issue's history in Multica: its comments and activities, each with who did it (`actor_type`, `actor_id`) and when. `multica issue timeline` reads it. | |
-| 라벨 | label | `label`, `LabelId` | A Multica label of a workspace's issues: a name, unique in the workspace, and a colour. Putting one on an issue or taking it off leaves nothing in its timeline. | |
+| 라벨 | label | `label`, `LabelId` | A Multica label of a workspace's issues: a name, unique in the workspace, and a colour. Putting one on an issue or taking it off is recorded in its timeline. | |
 | 문서 | doc | `Doc`, `DocId` | A Multica doc: a Markdown page of the workspace, not of a project, kept with its revisions. | |
 | 공개 범위 | visibility | `Visibility` | Who can see a Multica project: the whole workspace (`workspace`) or only the members it is shared with (`private`). | |
 | 데몬 | daemon | `daemon` | The Multica process on a machine that takes runs for the runtimes there and starts their commands. | worker |
@@ -36,7 +36,7 @@ The `Avoid` column lists words that name the same concept and must not appear in
 | 실행 | run | `run`, `Run` | One execution of an agent on an issue. Multica calls it a task (`MULTICA_TASK_ID`); here it is a run, because "task" reads as the work itself, which is the issue. | task |
 | 플러그인 브리지 | plugin bridge | | The API a Multica plugin's panel calls (`/api/plugin-bridge/v1`). It records what it is asked as a member even when asked with a run token, so nothing written through it counts as a person's act. | |
 | repository | repository | `repo`, `Repository`, `RepositoryIdentity` | A git repository a project lists as a `github_repo` resource, with the ref the project pins, if any. Two URLs name one repository when Multica's rule makes them one, and a checkout's repository is its `origin`'s. | |
-| 작업 폴더 | workdir | `workdir` | The folder a daemon prepares for each run: the agent CLI starts there and the repository is checked out inside it. The same agent's later runs on an issue reuse the checkout made there earlier. | |
+| 작업 폴더 | workdir | `workdir` | The folder a daemon prepares for each run: the agent CLI starts there and the repository is checked out inside it. The same agent's later runs on an issue reuse the checkout made there earlier until the daemon reclaims it, which it does only to a clean one. | |
 | 실행 토큰 | run token | `run_token` | The `mat_` token Multica gives a run in `MULTICA_TOKEN`. Through the App API, Multica records what it writes as the run's agent. The sandbox leaves it to the agent. | |
 | 앱 API | App API | | The HTTP API Multica's apps and the `multica` CLI call. Multica does not version it, so Coflight reaches it only through the `multica` CLI. | |
 
