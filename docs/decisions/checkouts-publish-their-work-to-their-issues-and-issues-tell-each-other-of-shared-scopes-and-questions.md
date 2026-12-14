@@ -9,8 +9,8 @@ created: 2026-12-04
 
 ## Context
 
-The maintainer decided this on 2026-12-04 and 2026-12-05, and on 2026-12-11 decided when a snapshot is published
-and how long it holds.
+The maintainer decided this on 2026-12-04 and 2026-12-05, on 2026-12-11 decided when a snapshot is published
+and how long it holds, and on 2026-12-14 that a pair keeps one notice.
 
 **2026-12-04: the design.** Three needs came together: publish a checkout's work to its issue before a push; tell both
 issues once when they share a scope; ask another issue from the terminal, and read unseen comments across restarts. The
@@ -64,6 +64,13 @@ an agent session, since a job publishes outside any, and no checkout took over a
 - Options: "바뀔 때 게시 + 일의 수명 (권장)", "Coflight hook이 바뀔 때 게시", "스냅숏·범위 알림을 접는다"
 - Chosen: "바뀔 때 게시 + 일의 수명 (권장)"
 
+**2026-12-14: one notice for each pair.** In use, scope notices, their withdrawals and their replies
+buried the other comments on an issue, and nobody answered one. A pair was told again each time its overlap stopped and
+started, as it does on every rebase of branches that name a shared resource they renumber, such as migration revisions.
+
+- Options: "처음과 새 범위만 새 댓글 (권장)", "지금대로 두고 다시 잰다", "댓글을 없애고 표로만"
+- Chosen: "처음과 새 범위만 새 댓글 (권장)"
+
 ## Decision
 
 1. **`coflight` commands share a checkout's work on Multica.** They publish the work to its issue, ask other issues,
@@ -90,8 +97,13 @@ an agent session, since a job publishes outside any, and no checkout took over a
      parent or sub-issues.
    - Each issue posts its notice on the other issue only. The notice gives when each issue first named each scope and
      claims a scope for neither.
-   - When the shared scopes grow, a reply goes in the notice's thread. When none are shared, the notice is withdrawn.
-     A notice left by an issue that dropped out of the comparison is withdrawn by the remaining side, by reply.
+   - A pair keeps one notice, and only what it has not told takes a new comment: the notice when the two first share
+     a scope, and a reply in its thread with each scope it has not told yet. When they share none, the notice says
+     so, and when they share scopes again, it shows them: its author edits it, which notifies nobody, and resolves or
+     reopens its thread. A publisher who did not write it, and so cannot edit it, replies to withdraw it, and posts a
+     new notice when they share scopes again, since whether a member may reopen a thread someone else resolved is
+     not known.
+   - A notice left by an issue that dropped out of the comparison is withdrawn by the remaining side, by reply.
    - Nothing is blocked.
 4. **A question is a comment on the other issue, and the answer is its thread.** New comments are read from the read
    position a checkout keeps per issue. There is one read position per clone, shared by that clone's sessions and
@@ -115,6 +127,8 @@ an agent session, since a job publishes outside any, and no checkout took over a
 - No file name leaves for the workspace. The repository names the scopes, so it decides what is exposed.
 - Scope notices and questions post under the name of the person who published or asked. Multica notifies people by its
   subscription and inbox rules. A person asking an issue assigned to an agent wakes that agent.
+- A session reading new comments learns of a pair from its notice and of each scope first told in a reply. That the
+  pair stopped or started sharing again shows in the notice itself and in the work in flight, not in a new comment.
 - Coflight keeps a read position per issue in the checkout. Losing it leaves Multica's and git's facts intact; a
   checkout that lost a read position rereads from Coflight's last report on that issue. There is still no
   shared state such as locks, claims or ledgers.
@@ -135,6 +149,8 @@ an agent session, since a job publishes outside any, and no checkout took over a
 | Keep time validity, renewed by a periodic job | Liveness by time drops snapshots of work still in progress from comparison, a job publishes outside any agent session so no snapshot names one, and a job covers only the machine it runs on |
 | Publish from Coflight's agent CLI hook when the branch changes | Adds latency to the agent's tool calls, and misses commits made outside a session |
 | Drop snapshots and scope notices | Loses the only signal of overlap between checkouts before the 2026-12-20 measurement judges it |
+| A new comment for every change of a pair's overlap | Notices and their withdrawals, which nobody answered, buried the issues' own comments |
+| Show overlap in the work in flight only, posting no notice | The other issue's session would learn of a pair only by reading the work in flight, which nothing puts in its context |
 
 ## What would reopen it
 

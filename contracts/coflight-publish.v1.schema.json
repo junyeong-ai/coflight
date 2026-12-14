@@ -51,7 +51,7 @@
           "type": "object"
         },
         {
-          "description": "Withdrew the notice, since the two share no scope now.",
+          "description": "Withdrew the notice, since the two share no scope now: edited it to say so, or replied so\nin its thread where the publish could not edit it, and resolved the thread.",
           "properties": {
             "act": {
               "const": "withdrew",
@@ -60,6 +60,27 @@
           },
           "required": [
             "act"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Brought back the notice it had withdrawn, since the two share scopes again: edited it to\nthose scopes and reopened its thread, replying there with those it had never told.",
+          "properties": {
+            "act": {
+              "const": "renewed",
+              "type": "string"
+            },
+            "scopes": {
+              "description": "The scopes it had never told, empty when there are none.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "act",
+            "scopes"
           ],
           "type": "object"
         },

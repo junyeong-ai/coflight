@@ -153,7 +153,7 @@ sequenceDiagram
     C->>I: snapshot, when it changed: scopes, agent sessions
     C->>O: scope notice when APP-7 names the same scope, opening with /note
     O-->>B: new comment, through the hook
-    Note over C,O: withdrawn in its thread once they share no scope
+    Note over C,O: the same notice says so once they share no scope, and again when they do
 ```
 
 - A snapshot holds while its issue is unfinished, and nothing renews it. It is shown to other issues
@@ -198,8 +198,13 @@ scope, the publish puts a scope notice on the other issue.
   are notified, and a local session's agent reads it as a new comment.
 - A notice records when each issue first named each scope, and claims the scope for neither. The two
   issues decide how to split it.
-- When the shared scopes grow, a reply in the notice's thread adds only the new ones. When they share none
-  any more, or the other issue clears its snapshot, a reply withdraws the notice and resolves the thread.
+- A pair keeps one notice. Only what it has not told takes a new comment: a reply in its thread with the
+  scopes it has not told yet. Fewer shared scopes are not told.
+- When they share none any more, or the other issue clears its snapshot, the notice's author edits it to
+  say so and resolves its thread; when they share scopes again, the author edits it back to them and
+  reopens the thread. An edit notifies nobody, so the work in flight doc is where a pair that stops and
+  starts sharing shows. A publisher who did not write the notice cannot edit it: it replies to withdraw it,
+  and posts a new notice when they share scopes again.
 
 ## Put the roadmap on the board
 

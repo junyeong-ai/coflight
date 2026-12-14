@@ -746,6 +746,7 @@ impl Observed {
             scopes_from: self.scopes_from,
             sessions,
             told: earlier.map_or_else(BTreeMap::new, |earlier| earlier.told.clone()),
+            withdrawn: earlier.map_or_else(BTreeMap::new, |earlier| earlier.withdrawn.clone()),
             telling: earlier.map_or_else(BTreeMap::new, |earlier| earlier.telling.clone()),
         }
     }
@@ -1077,8 +1078,10 @@ pub(crate) mod tests {
     /// listing names, and adds what `branch-others` or `others` holds after a comma; a listing by
     /// the repository that names `done` adds what `done-others` holds too. A timeline is
     /// `timeline-<id>.json`, or none; a comment posted is saved in `posted-<n>` unless `refuse-post`
-    /// is there, and one resolved leaves `resolved-<id>` unless `refuse-resolve` is there. Each call is appended to `calls`, and
-    /// each metadata write to `writes` as its verb and key.
+    /// is there, one edited in `edited-<id>`, one resolved leaves `resolved-<id>` unless
+    /// `refuse-resolve` is there, and one reopened removes it. The CLI is signed in as the member
+    /// `u1`. Each call is appended to `calls`, and each metadata write to `writes` as its verb and
+    /// key.
     const FAKE_MULTICA: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 echo "$*" >> "$dir/calls"
@@ -1120,12 +1123,19 @@ case "$1 $2" in
         n=$(( $(ls "$dir" | grep -c '^posted-') + 1 ))
         cat > "$dir/posted-$n"
         printf '{"id": "c-%s", "revision": 1}' "$n" ;;
+      update)
+        cat > "$dir/edited-$4"
+        printf '{"id": "%s", "revision": 2}' "$4" ;;
       resolve)
         [ -f "$dir/refuse-resolve" ] && { echo "refused" >&2; exit 1; }
         : > "$dir/resolved-$4"
         printf '{"id": "%s"}' "$4" ;;
+      unresolve)
+        rm -f "$dir/resolved-$4"
+        printf '{"id": "%s"}' "$4" ;;
       *) echo "unexpected: $*" >&2; exit 1 ;;
     esac ;;
+  "user profile") printf '{"id": "u1", "name": "Kim"}' ;;
   "issue get") issue ;;
   "issue-status list") printf '%s' '[{"key": "todo", "category": "todo"}, {"key": "done", "category": "done"}]' ;;
   "issue metadata")
@@ -2060,6 +2070,22 @@ esac
     }
 
     #[test]
+    fn a_worktree_that_failed_is_reported_with_its_error() {
+        let work_tree = PathBuf::from("/work/app");
+        let failed = WorktreeOutcomes::one(
+            work_tree.clone(),
+            Err(PublishError::Scopes(ScopesUnread::Invalid(
+                "what is not UTF-8".to_owned(),
+            ))),
+        );
+        assert_eq!(
+            serde_json::to_value(failed.report()).unwrap()["worktrees"][0],
+            serde_json::json!({"root": work_tree.display().to_string(), "outcome": "failed",
+                "error": "the scopes command printed what is not UTF-8"})
+        );
+    }
+
+    #[test]
     fn a_publish_tells_the_issues_sharing_its_scopes_and_clear_withdraws_what_it_told_first() {
         let root = tempfile::tempdir().unwrap();
         let (work_tree, checkout, multica) = checkout(root.path(), CONTRACT);
@@ -2088,17 +2114,6 @@ esac
                 "failed": []
             })
         );
-        let failed = WorktreeOutcomes::one(
-            work_tree.clone(),
-            Err(PublishError::Scopes(ScopesUnread::Invalid(
-                "what is not UTF-8".to_owned(),
-            ))),
-        );
-        assert_eq!(
-            serde_json::to_value(failed.report()).unwrap()["worktrees"][0],
-            serde_json::json!({"root": work_tree.display().to_string(), "outcome": "failed",
-                "error": "the scopes command printed what is not UTF-8"})
-        );
         assert!(
             fs::read_to_string(root.path().join("calls"))
                 .unwrap()
@@ -2106,14 +2121,18 @@ esac
         );
         assert_eq!(told()["issue-20"].comment, "c-1");
         let notice = fs::read_to_string(root.path().join("posted-1")).unwrap();
-        fs::write(
-            root.path().join("timeline-issue-20.json"),
-            serde_json::json!([{"type": "comment", "id": "c-1", "actor_type": "member", "actor_id": "u1",
-                "created_at": "2026-12-04T10:00:00Z", "updated_at": "2026-12-04T10:00:00Z",
-                "content": notice, "revision": 1}])
-            .to_string(),
-        )
-        .unwrap();
+        let shows = |content: &str, resolved: bool| {
+            fs::write(
+                root.path().join("timeline-issue-20.json"),
+                serde_json::json!([{"type": "comment", "id": "c-1", "actor_type": "member", "actor_id": "u1",
+                    "created_at": "2026-12-04T10:00:00Z", "updated_at": "2026-12-04T10:00:00Z",
+                    "content": content, "revision": 1,
+                    "resolved_at": resolved.then_some("2026-12-04T10:30:00Z")}])
+                .to_string(),
+            )
+            .unwrap();
+        };
+        shows(&notice, false);
         assert!(matches!(
             publish(&checkout, &multica, &work(), None, RanIn::Run, at(1)).unwrap(),
             Outcome::Unchanged { .. }
@@ -2125,12 +2144,22 @@ esac
             Outcome::Published { .. }
         ));
         assert!(root.path().join("resolved-c-1").exists());
-        assert!(told().is_empty(), "the snapshot kept a withdrawn notice");
+        assert!(
+            told().is_empty(),
+            "the snapshot kept a withdrawn notice as live"
+        );
+        let withdrawn = fs::read_to_string(root.path().join("edited-c-1")).unwrap();
+        assert!(withdrawn.contains("state=withdrawn"), "{withdrawn}");
+        shows(&withdrawn, true);
 
         other(Some("area:orders"));
         publish(&checkout, &multica, &work(), None, RanIn::Run, at(3)).unwrap();
         assert_eq!(told()["issue-20"].comment, "c-1");
-        fs::remove_file(root.path().join("resolved-c-1")).unwrap();
+        let reopened = !root.path().join("resolved-c-1").exists();
+        assert!(reopened && !root.path().join("posted-2").exists());
+        let renewed = fs::read_to_string(root.path().join("edited-c-1")).unwrap();
+        assert!(renewed.contains("state=live"), "{renewed}");
+        shows(&renewed, false);
         fs::write(root.path().join("refuse-resolve"), "").unwrap();
         assert!(matches!(
             publish(

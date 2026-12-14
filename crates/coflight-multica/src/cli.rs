@@ -273,6 +273,27 @@ pub enum Actor {
     Other(String),
 }
 
+/// Who what this process writes is recorded as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Writer {
+    /// The member the CLI is signed in as, outside a run.
+    Member(UserId),
+    /// The run's agent, which Multica sets from the run token.
+    Agent(AgentId),
+}
+
+impl Writer {
+    /// Whether `author` is this writer.
+    #[must_use]
+    pub fn is(&self, author: &Actor) -> bool {
+        match (self, author) {
+            (Self::Member(writer), Actor::Member { user, .. }) => writer == user,
+            (Self::Agent(writer), Actor::Agent(agent)) => writer == agent,
+            _ => false,
+        }
+    }
+}
+
 /// A comment on an issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comment {
@@ -1499,6 +1520,66 @@ impl Multica {
         key: &str,
     ) -> Result<PostedComment, MulticaError> {
         self.post_comment(issue, reply_to, content, Some(key))
+    }
+
+    /// Who what this process writes is recorded as: the run's agent in a run, else the member the
+    /// CLI is signed in as, whom `signed_in_user` reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the CLI gave no usable answer.
+    pub fn writer(&self) -> Result<Writer, MulticaError> {
+        match &self.run {
+            Some(run) => Ok(Writer::Agent(run.agent.clone())),
+            None => Ok(Writer::Member(self.signed_in_user()?.id)),
+        }
+    }
+
+    /// Replaces the content of `comment` with `content`, as of its `revision`: Multica refuses an
+    /// edit of a comment changed since, and of one the writer did not write unless they own or
+    /// administer the workspace. The edit leaves no timeline entry and notifies nobody, and an
+    /// edited comment that opens with `/note` starts no agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the CLI did not edit it.
+    pub fn update_comment(
+        &self,
+        comment: &CommentId,
+        revision: u64,
+        content: &str,
+    ) -> Result<(), MulticaError> {
+        within_comment_limit(content)?;
+        let revision = revision.to_string();
+        let args = [
+            "issue",
+            "comment",
+            "update",
+            comment.as_ref(),
+            "--expected-revision",
+            revision.as_str(),
+            "--content-stdin",
+            "--output",
+            "json",
+        ];
+        self.call(&args, None, Some(content)).map(drop)
+    }
+
+    /// Reopens the thread of `comment`, which resolving it folded.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the CLI did not reopen it.
+    pub fn unresolve_comment(&self, comment: &CommentId) -> Result<(), MulticaError> {
+        let args = [
+            "issue",
+            "comment",
+            "unresolve",
+            comment.as_ref(),
+            "--output",
+            "json",
+        ];
+        self.call(&args, None, None).map(drop)
     }
 
     /// Resolves the thread of `comment` on it, which any member who can see the issue may do: the

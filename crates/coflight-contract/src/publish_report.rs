@@ -229,8 +229,15 @@ pub enum NoticeAct {
         /// Those scopes.
         scopes: Vec<String>,
     },
-    /// Withdrew the notice, since the two share no scope now.
+    /// Withdrew the notice, since the two share no scope now: edited it to say so, or replied so
+    /// in its thread where the publish could not edit it, and resolved the thread.
     Withdrew,
+    /// Brought back the notice it had withdrawn, since the two share scopes again: edited it to
+    /// those scopes and reopened its thread, replying there with those it had never told.
+    Renewed {
+        /// The scopes it had never told, empty when there are none.
+        scopes: Vec<String>,
+    },
     /// Stopped following a notice that is gone, or is on an issue no longer compared.
     Forgot,
     /// Stopped following the notice on an issue no longer compared, and answered that issue's

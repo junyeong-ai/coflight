@@ -12,7 +12,7 @@ pub use cli::{
     Actor, Assignee, Blocker, COMMENT_MAX_CHARS, Comment, Dependent, Doc, Issue, IssueRun,
     IssueScope, IssueUpdate, MetadataValue, Multica, MulticaError, Named, NewAssignee, NewIssue,
     OnMerge, PostedComment, Priority, Project, ProjectResource, Repository, RunIssue, RunStart,
-    RunState, StatusCatalog, StatusCategory, StatusChange, TimelineEntry, User, Visibility,
+    RunState, StatusCatalog, StatusCategory, StatusChange, TimelineEntry, User, Visibility, Writer,
 };
 pub use ids::{
     ActivityId, AgentId, CommentId, DocId, IssueId, IssueKey, IssueNumber, LabelId, ProjectId,

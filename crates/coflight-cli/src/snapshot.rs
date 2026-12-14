@@ -97,6 +97,10 @@ pub(crate) struct Snapshot {
     /// the other issue's id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) told: BTreeMap<String, Notice>,
+    /// The scope notices this issue's publishes withdrew, by the other issue's id: a pair keeps one
+    /// notice, which is brought back when the two share scopes again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) withdrawn: BTreeMap<String, Notice>,
     /// The other issues that may hold a live notice of this issue's that `told` does not record, by
     /// id, with their keys: a publish writes one here before it posts a new notice there, and a
     /// clear that could not read whether one is live there leaves it. The next publish or clear
@@ -179,6 +183,7 @@ impl Snapshot {
             scopes_from,
             sessions,
             told,
+            withdrawn,
             telling,
         } = self;
         *base == other.base
@@ -186,6 +191,7 @@ impl Snapshot {
             && *scopes_from == other.scopes_from
             && *sessions == other.sessions
             && *told == other.told
+            && *withdrawn == other.withdrawn
             && *telling == other.telling
     }
 }
@@ -244,6 +250,7 @@ mod tests {
             scopes_from: ScopesFrom::Command,
             sessions: Sessions::default(),
             told: BTreeMap::new(),
+            withdrawn: BTreeMap::new(),
             telling: BTreeMap::new(),
         }
     }
