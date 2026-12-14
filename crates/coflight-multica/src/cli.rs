@@ -861,6 +861,22 @@ impl Multica {
         parse_issue(&stdout).map_err(|error| error.into_multica(&args))
     }
 
+    /// The issue `id`, or `None` when the signed-in identity can see none, as of one deleted or in a
+    /// project it cannot see.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the CLI gave no usable answer.
+    pub fn issue_seen(&self, id: &IssueId) -> Result<Option<Issue>, MulticaError> {
+        match self.issue(id.as_ref()) {
+            Ok(issue) => Ok(Some(issue)),
+            Err(MulticaError::Failed { status, .. }) if status.code() == Some(NOT_FOUND) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// The sub-issues of `issue`, staged or not, in every status.
     ///
     /// # Errors

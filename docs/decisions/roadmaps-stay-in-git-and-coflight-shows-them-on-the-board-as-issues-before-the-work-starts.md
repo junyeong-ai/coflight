@@ -9,8 +9,8 @@ created: 2026-12-06
 
 ## Context
 
-The maintainer decided this on 2026-12-06, and added closing reasons and how the work moves an item issue on
-2026-12-10.
+The maintainer decided this on 2026-12-06, added closing reasons and how the work moves an item issue on
+2026-12-10, and what becomes of work left under a finished item on 2026-12-14.
 
 **2026-12-06: one-way sync.** The maintainer asked:
 
@@ -47,6 +47,9 @@ in progress, which looked like stalled work.
 - Whether the work-in-flight doc tells apart an item whose sub-issues are all finished while the roadmap still plans it.
   Chosen: "문서에 '진행 중인 하위 이슈 없음'을 보인다 (권장)"
 
+**2026-12-14: work left under a finished item.** Closing an item issue left an unfinished issue under it as it was,
+and nothing said so. Such an issue could go on asking a person for an approval that the item, given up, no longer
+needed. The maintainer had Coflight tell people of it.
 
 ## Decision
 
@@ -72,6 +75,8 @@ in progress, which looked like stalled work.
    roadmap no longer plans it and every sub-issue is finished, whichever of the two comes later. While the roadmap
    still plans an item whose sub-issues are all finished, the issue stays in progress, and the work-in-flight doc says
    no sub-issue of it is in progress.
+8. **Work left under a finished item issue is a person's to decide.** The roadmap says what became of the item, not of
+   work under it that was not over. Coflight moves none of it, and lists it among what waits on a person.
 
 ## Consequences
 

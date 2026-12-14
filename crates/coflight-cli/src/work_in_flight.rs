@@ -1,13 +1,14 @@
 //! The work in flight of a workspace: the unfinished issues of the projects asked for, each with its
-//! blockers, what its checkout published and its last run when an agent or a squad has it, and for
-//! those under way when their timeline last recorded something, what among them waits on a person
-//! to decide, and each project's roadmap by area. Gathered when asked from Multica alone, the
-//! issues under way first; nothing is kept between gatherings.
+//! blockers, what its checkout published, the finished roadmap item it is left under and its last run
+//! when an agent or a squad has it, and for those under way when their timeline last recorded
+//! something, what among them waits on a person to decide, and each project's roadmap by area.
+//! Gathered when asked from Multica alone, the issues under way first; nothing is kept between
+//! gatherings.
 
 pub(crate) mod doc;
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use coflight_multica::{
     AgentId, Assignee, Blocker, Comment, CommentId, Issue, IssueId, IssueRun, IssueScope, Multica,
@@ -105,6 +106,17 @@ pub(crate) struct Tracked {
     pub(crate) category: Option<StatusCategory>,
     pub(crate) recorded: Recorded,
     pub(crate) runs: Runs,
+    pub(crate) item_above: ItemAbove,
+}
+
+/// Whether the issue is left under a roadmap item's issue that is finished: the roadmap said the
+/// item was done or dropped, or a person closed its issue, while this work under it was not over.
+#[derive(Debug, Clone)]
+pub(crate) enum ItemAbove {
+    /// Its parent is none, unfinished, no item issue, or one the signed-in identity cannot see.
+    NotFinished,
+    Unreadable,
+    Finished(Box<Issue>),
 }
 
 /// When the issue's timeline last recorded a status change or a comment: what people and sessions
@@ -161,11 +173,18 @@ pub(crate) fn gather(multica: &Multica, projects: Projects) -> Result<WorkInFlig
         }
     };
     let names = Names::read(multica)?;
+    let items_above = items_above(multica, &catalog, &issues);
     let mut tracked: Vec<Tracked> = issues
         .into_iter()
         .map(|issue| {
             let under_way = under_way(&issue, &catalog);
             Tracked {
+                item_above: issue
+                    .parent
+                    .as_ref()
+                    .and_then(|parent| items_above.get(parent))
+                    .cloned()
+                    .unwrap_or(ItemAbove::NotFinished),
                 assignee: names.assignee(&issue),
                 under_way,
                 category: catalog.category(&issue.status).cloned(),
@@ -197,6 +216,38 @@ pub(crate) fn gather(multica: &Multica, projects: Projects) -> Result<WorkInFlig
 fn under_way(issue: &Issue, catalog: &StatusCatalog) -> bool {
     catalog.category(&issue.status) != Some(&StatusCategory::Unstarted)
         || issue_branch::records_one(issue)
+}
+
+/// What each parent of `issues`, the unfinished issues gathered, that is not among them says as
+/// [`ItemAbove`], each read once: one among them is unfinished.
+fn items_above(
+    multica: &Multica,
+    catalog: &StatusCatalog,
+    issues: &[Issue],
+) -> BTreeMap<IssueId, ItemAbove> {
+    let gathered: BTreeSet<&IssueId> = issues.iter().map(|issue| &issue.id).collect();
+    let parents: BTreeSet<&IssueId> = issues
+        .iter()
+        .filter_map(|issue| issue.parent.as_ref())
+        .filter(|parent| !gathered.contains(parent))
+        .collect();
+    let unfinished = catalog.unfinished();
+    parents
+        .into_iter()
+        .map(|parent| {
+            let above = match multica.issue_seen(parent) {
+                Err(_) => ItemAbove::Unreadable,
+                Ok(Some(issue))
+                    if roadmap::item_key(&issue).is_some()
+                        && !unfinished.contains(&issue.status) =>
+                {
+                    ItemAbove::Finished(Box::new(issue))
+                }
+                Ok(_) => ItemAbove::NotFinished,
+            };
+            (parent.clone(), above)
+        })
+        .collect()
 }
 
 fn recorded(multica: &Multica, issue: &Issue) -> Recorded {
@@ -347,11 +398,13 @@ impl WorkInFlight {
             .flat_map(|group| group.issues.iter().map(move |tracked| (group, tracked)))
     }
 
-    /// How many of the issues have a timeline or runs Multica did not give.
+    /// How many of the issues have a timeline, runs or a parent Multica did not give.
     pub(crate) fn unreadable(&self) -> usize {
         self.issues()
             .filter(|(_, tracked)| {
-                tracked.recorded == Recorded::Unreadable || matches!(tracked.runs, Runs::Unreadable)
+                tracked.recorded == Recorded::Unreadable
+                    || matches!(tracked.runs, Runs::Unreadable)
+                    || matches!(tracked.item_above, ItemAbove::Unreadable)
             })
             .count()
     }
@@ -375,12 +428,21 @@ impl WorkInFlight {
     }
 
     /// The issues in `blocked` with no unfinished blocker: what they wait on is no issue, so no issue
-    /// finishing releases them.
+    /// finishing releases them. One left under a finished item is not among them: whether its work
+    /// goes on at all comes before what it waits on.
     pub(crate) fn waiting_on_no_issue(&self) -> Vec<Listed<'_, ()>> {
         self.listed(|tracked| {
-            (tracked.issue.status == StatusKey::blocked() && tracked.waits_on().next().is_none())
-                .then_some(())
+            (tracked.issue.status == StatusKey::blocked()
+                && tracked.waits_on().next().is_none()
+                && tracked.finished_item_above().is_none())
+            .then_some(())
         })
+    }
+
+    /// The issues left under a finished item issue, with that item issue: only a person can tell
+    /// whether the work goes on, under another item or none, or is over too.
+    pub(crate) fn left_under_finished(&self) -> Vec<Listed<'_, &Issue>> {
+        self.listed(Tracked::finished_item_above)
     }
 
     /// The issues whose branch a `coflight branches` run found held neither by its checkout nor by
@@ -465,6 +527,7 @@ impl WorkInFlight {
             stopped: self.stopped(),
             waiting: self.waiting_on_no_issue(),
             absent: self.absent(),
+            left_under_finished: self.left_under_finished(),
             departed: self.departed(),
             sharing: self.sharing(),
         }
@@ -595,6 +658,7 @@ pub(crate) struct Decisions<'a> {
     pub(crate) stopped: Vec<Listed<'a, &'a IssueRun>>,
     pub(crate) waiting: Vec<Listed<'a, ()>>,
     pub(crate) absent: Vec<Listed<'a, Absent>>,
+    pub(crate) left_under_finished: Vec<Listed<'a, &'a Issue>>,
     pub(crate) departed: Vec<Listed<'a, ()>>,
     pub(crate) sharing: Vec<Listed<'a, (&'a Tracked, Vec<SharedScope>)>>,
 }
@@ -604,6 +668,7 @@ impl Decisions<'_> {
         self.stopped.len()
             + self.waiting.len()
             + self.absent.len()
+            + self.left_under_finished.len()
             + self.departed.len()
             + self.sharing.len()
     }
@@ -691,6 +756,14 @@ impl Tracked {
         }
     }
 
+    /// The finished item issue it is left under, if any.
+    fn finished_item_above(&self) -> Option<&Issue> {
+        match &self.item_above {
+            ItemAbove::Finished(item) => Some(item.as_ref()),
+            ItemAbove::NotFinished | ItemAbove::Unreadable => None,
+        }
+    }
+
     /// The unfinished issues it waits on.
     fn waits_on(&self) -> impl Iterator<Item = &Blocker> {
         self.issue.blockers.iter().filter(|blocker| !blocker.closed)
@@ -708,16 +781,17 @@ pub(crate) mod tests {
     use super::*;
 
     /// A `multica` that answers from the JSON files beside it and logs each call's first two words
-    /// to `calls`: `issues.json` for every issue list, `timeline-<id>.json` and `runs-<id>.json`
-    /// for an issue's timeline and runs, `projects.json` for the project list, `doc.json` for a doc. It keeps a doc it is
-    /// given in `doc.md`, and the arguments of a doc create and update in `create-args` and
-    /// `update-args`.
+    /// to `calls`: `issues.json` for every issue list, `<id>.json` for an issue, `timeline-<id>.json`
+    /// and `runs-<id>.json` for its timeline and runs, `projects.json` for the project list,
+    /// `doc.json` for a doc. An issue with no file is not found. It keeps a doc it is given in
+    /// `doc.md`, and the arguments of a doc create and update in `create-args` and `update-args`.
     const FAKE_MULTICA: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$1 $2" >> "$here/calls"
 case "$1 $2" in
   "project list") cat "$here/projects.json" ;;
   "issue list") cat "$here/issues.json" ;;
+  "issue get") cat "$here/$3.json" 2>/dev/null || exit 4 ;;
   "issue timeline") cat "$here/timeline-$3.json" 2>/dev/null || printf '[]' ;;
   "issue runs") cat "$here/runs-$3.json" 2>/dev/null || printf '[]' ;;
   "issue-status list") printf '%s' '[{"key": "backlog", "category": "backlog"}, {"key": "todo", "category": "todo"}, {"key": "in_progress", "category": "in_progress"}, {"key": "blocked", "category": "blocked"}, {"key": "done", "category": "done"}]' ;;

@@ -13,8 +13,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::{
-    Area, Decisions, Group, Grouping, Listed, Projects, Recorded, RoadmapByArea, Runs, SHOWN,
-    StartedItem, Tracked, WorkInFlight,
+    Area, Decisions, Group, Grouping, ItemAbove, Listed, Projects, Recorded, RoadmapByArea, Runs,
+    SHOWN, StartedItem, Tracked, WorkInFlight,
 };
 use crate::planned_scopes::Planned;
 use crate::snapshot::{self, Published, ScopesFrom};
@@ -146,7 +146,7 @@ fn body(work: &WorkInFlight, viewer: &User, zone: &TimeZone) -> String {
     if unreadable > 0 {
         let _ = writeln!(
             body,
-            "- 이슈 {unreadable}건은 타임라인이나 실행을 읽지 못했습니다. 표에 \"읽을 수 없음\"으로 보입니다."
+            "- 이슈 {unreadable}건은 타임라인, 실행이나 상위 이슈를 읽지 못했습니다. 표에 \"읽을 수 없음\"으로 보입니다."
         );
     }
     let _ = writeln!(
@@ -239,6 +239,21 @@ fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Tim
                 assignee_cell(entry.tracked),
                 format!("`{}`", cell(&entry.fact.branch)),
                 time(entry.fact.since),
+            ]
+        },
+    );
+    table(
+        body,
+        "### 끝난 로드맵 항목 아래에 남은 이슈",
+        &["이슈", "프로젝트", "상태", "담당", "끝난 항목"],
+        &decisions.left_under_finished,
+        |entry| {
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+                format!("`{}`", entry.tracked.issue.status),
+                assignee_cell(entry.tracked),
+                finished_item_cell(entry.fact, &entry.tracked.issue),
             ]
         },
     );
@@ -562,6 +577,18 @@ fn blocker_cell(blocker: &Blocker, gathered: bool) -> String {
     text
 }
 
+/// The finished item issue `item` above `issue` and the status it ended in, with its title only when
+/// it is in the project of `issue`, whose issues are shown: one in another project may not be for
+/// everyone reading to see.
+fn finished_item_cell(item: &Issue, issue: &Issue) -> String {
+    let shown = if item.project == issue.project {
+        issue_cell(item)
+    } else {
+        format!("[{}](mention://issue/{})", item.key, item.id)
+    };
+    format!("{shown} (`{}`)", item.status)
+}
+
 fn area_cell(area: &Area<'_>) -> String {
     area.name.map_or_else(|| "영역 없음".to_owned(), cell)
 }
@@ -671,14 +698,18 @@ fn comment_cell(tracked: &Tracked) -> String {
 }
 
 /// The issue's parent, with its title only when it is one of the issues gathered, as a blocker is
-/// shown.
+/// shown, or the finished item issue it is left under ([`finished_item_cell`]).
 fn parent_cell(tracked: &Tracked, work: &WorkInFlight) -> String {
     match &tracked.issue.parent {
         None => String::new(),
-        Some(parent) => work.gathered(parent).map_or_else(
-            || format!("[여기 모으지 않은 이슈](mention://issue/{parent})"),
-            |gathered| issue_cell(&gathered.issue),
-        ),
+        Some(parent) => match (&tracked.item_above, work.gathered(parent)) {
+            (_, Some(gathered)) => issue_cell(&gathered.issue),
+            (ItemAbove::Finished(item), None) => finished_item_cell(item, &tracked.issue),
+            (ItemAbove::Unreadable, None) => "읽을 수 없음".to_owned(),
+            (ItemAbove::NotFinished, None) => {
+                format!("[여기 모으지 않은 이슈](mention://issue/{parent})")
+            }
+        },
     }
 }
 
@@ -860,7 +891,7 @@ mod tests {
         assert!(
             shown.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | [APP-9](mention://issue/issue-9) (여기 모으지 않은 이슈)<br>[APP-2](mention://issue/issue-2) Work 2 |")
                 && !shown.contains("Secret plan")
-                && shown.contains("- 이슈 1건은 타임라인이나 실행을 읽지 못했습니다.")
+                && shown.contains("- 이슈 1건은 타임라인, 실행이나 상위 이슈를 읽지 못했습니다.")
                 && shown.contains("| 읽을 수 없음 |"),
             "{shown}"
         );
@@ -1073,6 +1104,67 @@ mod tests {
         assert!(
             absent.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | 없음 | `feature/gone` | 2026-12-03 09:00 |")
                 && rows_in(absent) == 1,
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_doc_asks_a_person_about_an_issue_left_under_a_finished_item_rather_than_what_it_waits_on()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let under = |number: u32, status: &str, parent: &str| {
+            let mut sub_issue = issue(number, Some("p-app"), status, 20 - number);
+            sub_issue["parent_issue_id"] = parent.into();
+            sub_issue
+        };
+        let item = |number: u32, project: &str, status: &str| {
+            let mut item = issue(number, Some(project), status, 0);
+            item["metadata"] = json!({"coflight.roadmap_item": format!("item-{number}")});
+            item
+        };
+        for above in [
+            item(10, "p-app", "cancelled"),
+            item(11, "p-other", "done"),
+            // Finished, but no item issue: what a person closed by hand is theirs.
+            issue(12, Some("p-app"), "done", 0),
+            // An item issue in a project not gathered that is not finished.
+            item(13, "p-other", "in_progress"),
+        ] {
+            let name = format!("{}.json", above["id"].as_str().unwrap());
+            write_json(root, &name, &above);
+        }
+        fs::write(root.join("issue-14.json"), "not JSON").unwrap();
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [
+                under(1, "blocked", "issue-10"),
+                under(2, "in_progress", "issue-11"),
+                under(3, "in_progress", "issue-12"),
+                under(4, "in_progress", "issue-13"),
+                under(5, "in_progress", "issue-14"),
+                under(6, "in_progress", "issue-99"),
+            ], "has_more": false}),
+        );
+
+        let work = super::super::gather(&multica, app(&multica)).unwrap();
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = render(&work, &viewer, &TimeZone::UTC);
+
+        assert!(
+            shown.contains("- 사람이 정할 일 2건.")
+                && shown.contains("- 이슈 1건은 타임라인, 실행이나 상위 이슈를 읽지 못했습니다.")
+                && !shown.contains("### 차단 이슈 없이 기다리는 이슈"),
+            "{shown}"
+        );
+        let left = section(&shown, "### 끝난 로드맵 항목 아래에 남은 이슈");
+        assert!(
+            left.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | `blocked` | 없음 | [APP-10](mention://issue/issue-10) Work 10 (`cancelled`) |")
+                && left.contains("| [APP-2](mention://issue/issue-2) Work 2 | App | `in_progress` | 없음 | [APP-11](mention://issue/issue-11) (`done`) |")
+                && rows_in(left) == 2
+                && !shown.contains("Work 11"),
             "{shown}"
         );
     }
