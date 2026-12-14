@@ -42,10 +42,13 @@ item the roadmap dropped, or stopped listing without saying it was done, is not 
 done counts until its issue is closed.
 
 - Per area, how many are under way, started with no sub-issue under way (`진행 중인 하위 이슈 없음`),
-  waiting (`blocked`) and not started, and, when the roadmap is ordered, the next item (`다음 항목`):
-  the one not started with the lowest place in its area. An item started with no sub-issue under way
-  and no branch of its own has no work moving under it, such as one whose landed work waits for the
-  roadmap to say it is done, so it is not counted as under way.
+  waiting (`기다림`) and not started, and, when the roadmap is ordered, the next item (`다음 항목`):
+  the one not started with the lowest place in its area.
+- An item started with no sub-issue under way and no branch of its own has no work moving under it, so it
+  is not counted as under way. When its roadmap names [what it awaits](repository-contract.md#declare-the-roadmap),
+  it counts as waiting, as a `blocked` one does; what its roadmap names nothing for may be there to take
+  up, or may wait on something the roadmap does not say.
+- Of the items not started, those whose roadmap names what they await follow in brackets: `5 (기다림 2)`.
 - The items started, with how many of their sub-issues are unfinished. Items not started are only
   counted; the board lists them.
 - How many issues that record a branch sit under no item issue: work the board shows no item for, or
@@ -66,8 +69,9 @@ done counts until its issue is closed.
   published it, and its planned scopes
   ([Publish work before you push](local-sessions.md#publish-work-before-you-push)). A snapshot holds while
   its issue is unfinished, so whether its work is still going shows by its status, assignee and runs.
-- An item issue the roadmap still plans, in progress with no sub-issue in progress, gets "진행 중인 하위
-  이슈 없음" in its status column: the work under it finished and the item waits for the next. Sub-issues
+- An item issue the roadmap still plans, in progress with no sub-issue in progress, says why in its status
+  column: the first thing its roadmap says it awaits (`기다림: …`) and how many more there are, all of
+  which its description lists, or "진행 중인 하위 이슈 없음" when the roadmap names nothing. Sub-issues
   outside the gathered projects are not seen.
 - It reads the timeline of every issue under way, and runs only for those an agent or squad holds. What
   Multica did not give shows as "읽을 수 없음", and the doc's head gives their count.

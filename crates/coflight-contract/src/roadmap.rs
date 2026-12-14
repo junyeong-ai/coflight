@@ -27,8 +27,8 @@ pub struct RoadmapItems {
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoadmapItem {
     /// The roadmap plans it: its issue is created, or brought to it, in its title, description,
-    /// refs and planned scopes while the issue records no branch, and in its area and its place
-    /// there whether or not.
+    /// refs and planned scopes while the issue records no branch, and in its area, its place there
+    /// and what it awaits whether or not.
     Planned(PlannedItem),
     /// The roadmap finished it: its issue is moved to `done` with a note saying so, where it stays
     /// if the key comes back.
@@ -86,6 +86,15 @@ pub struct PlannedItem {
     /// place to change it.
     #[schemars(regex(pattern = r"^https?://\S+$"))]
     pub source: String,
+    /// What it waits for before work on it starts or goes on, and who brings it, such as a release,
+    /// an answer or another team's step: one wait an entry, one line of inline Markdown, in words
+    /// the people following the board follow without the code. Its issue's description lists them
+    /// first, and the work in flight counts the item as waiting while no work under it moves. Leave
+    /// out a wait once it is over, and one that an issue finishing ends, which is a blocker of the
+    /// item's issue. Absent or empty, the roadmap names none.
+    #[serde(default)]
+    #[schemars(inner(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$")))]
+    pub awaits: Vec<String>,
     /// What it is for, which its issue's description draws below a link to `source`, where the
     /// specification the work follows stays.
     pub brief: Option<Box<Brief>>,
@@ -314,6 +323,17 @@ impl PlannedItem {
                 ),
             ));
         }
+        let broken: Vec<Pointer> = (self.awaits.iter().enumerate())
+            .filter(|(_, line)| !is_line(line))
+            .map(|(index, _)| at.field("awaits").index(index))
+            .collect();
+        if !broken.is_empty() {
+            problems.push(entry.problem(
+                Rule::BlankOrMultiline,
+                broken,
+                format!("`{key}` awaits something given as blank or more than one line"),
+            ));
+        }
         for (field, name, words) in [
             ("scopes", "scope", &self.scopes),
             ("refs", "ref", &self.refs),
@@ -488,7 +508,7 @@ mod tests {
         let items = RoadmapItems::parse(
             r#"{"version": 1, "ordered": true, "items": [
                 {"state": "planned", "key": "sign-in", "title": "Sign-in", "source": "https://example.com/roadmap.md#sign-in",
-                 "area": "Accounts", "scopes": ["api:auth"], "refs": ["plan-auth"]},
+                 "area": "Accounts", "awaits": ["The mail team opens the sending domain."], "scopes": ["api:auth"], "refs": ["plan-auth"]},
                 {"state": "planned", "key": "reset", "title": "Reset", "source": "https://example.com/roadmap.md#reset"},
                 {"state": "done", "key": "export", "reason": "[#12](https://example.com/pr/12) landed it."},
                 {"state": "dropped", "key": "import"},
@@ -521,9 +541,15 @@ mod tests {
             (sign_in.area.as_deref(), reset.area.as_deref()),
             (Some("Accounts"), None)
         );
+        assert_eq!(sign_in.awaits, ["The mail team opens the sending domain."]);
         assert_eq!(
-            (reset.brief.as_ref(), reset.scopes.len(), reset.refs.len()),
-            (None, 0, 0)
+            (
+                reset.brief.as_ref(),
+                reset.awaits.len(),
+                reset.scopes.len(),
+                reset.refs.len()
+            ),
+            (None, 0, 0, 0)
         );
         assert!(matches!(items.items[4], RoadmapItem::Unknown { .. }));
     }
@@ -580,7 +606,7 @@ mod tests {
     fn items_that_break_the_format_are_refused_together_and_an_unknown_field_alone() {
         let Err(RoadmapItemsError::Invalid(problems)) = RoadmapItems::parse(
             r#"{"version": 1, "items": [
-                {"state": "planned", "key": "sign in", "title": " ", "area": "Two\nlines", "source": "ftp://example.com", "scopes": ["api: auth"], "refs": [""]},
+                {"state": "planned", "key": "sign in", "title": " ", "area": "Two\nlines", "source": "ftp://example.com", "awaits": ["An answer.", " ", "a\nb"], "scopes": ["api: auth"], "refs": [""]},
                 {"state": "done", "key": "export"},
                 {"state": "dropped", "key": "export"},
                 {"state": "done", "key": "audit", "reason": " "},
@@ -597,6 +623,7 @@ mod tests {
                 "`sign in` has a title that is blank or more than one line",
                 "`sign in` has an area that is blank or more than one line",
                 "`sign in` has the source \"ftp://example.com\", which is not an http or https URL",
+                "`sign in` awaits something given as blank or more than one line",
                 "`sign in` has the scope \"api: auth\", which is empty or holds whitespace",
                 "`sign in` has the ref \"\", which is empty or holds whitespace",
                 "`export` is listed more than once",

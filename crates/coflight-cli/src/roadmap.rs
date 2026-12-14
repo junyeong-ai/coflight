@@ -5,9 +5,9 @@
 //! done or dropped, or when it cannot tell and every sub-issue the work was broken into is finished.
 //! An item that leaves the roadmap without being done is recorded on its issue, so that its key,
 //! coming back, takes the issue up again. An issue it closes says why in a note. An item's area,
-//! and its place there in an ordered roadmap, are recorded on its issue, and the area shows as a
-//! workspace label on the issue and the unfinished sub-issues under it ([`area_label`]). A run
-//! writes only what changed.
+//! its place there in an ordered roadmap and what it awaits are recorded on its issue, and the area
+//! shows as a workspace label on the issue and the unfinished sub-issues under it ([`area_label`]).
+//! A run writes only what changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -55,6 +55,8 @@ pub(crate) const AREA_KEY: &str = "coflight.roadmap_area";
 /// The metadata key an item issue records its item's place in its area under, counted from 1, when
 /// the roadmap lists each area's items in the order work takes them.
 pub(crate) const ORDER_KEY: &str = "coflight.roadmap_order";
+/// The metadata key an item issue records what its item awaits under, as a JSON array.
+const AWAITS_KEY: &str = "coflight.roadmap_awaits";
 
 /// The area `issue`, an item issue, records, if any.
 pub(crate) fn area_of(issue: &Issue) -> Option<&str> {
@@ -71,6 +73,36 @@ pub(crate) fn order_of(issue: &Issue) -> Option<u32> {
             place.as_u64().and_then(|place| u32::try_from(place).ok())
         }
         _ => None,
+    }
+}
+
+/// What the item of an item issue awaits, as the issue records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Awaited {
+    /// The roadmap names nothing.
+    Nothing,
+    /// What the issue records cannot be read.
+    Unreadable,
+    /// Each wait in the roadmap's words, the first with the others after it.
+    Waits { first: String, others: Vec<String> },
+}
+
+impl Awaited {
+    /// What `issue`, an item issue, records.
+    pub(crate) fn of(issue: &Issue) -> Self {
+        let waits: Vec<String> = match issue.metadata.get(AWAITS_KEY) {
+            None => return Self::Nothing,
+            Some(MetadataValue::String(json)) => match serde_json::from_str(json) {
+                Ok(waits) => waits,
+                Err(_) => return Self::Unreadable,
+            },
+            Some(_) => return Self::Unreadable,
+        };
+        let mut waits = waits.into_iter();
+        waits.next().map_or(Self::Nothing, |first| Self::Waits {
+            first,
+            others: waits.collect(),
+        })
     }
 }
 
@@ -180,7 +212,7 @@ pub(crate) enum Step {
     },
     /// Its issue stays where it is though the roadmap's answer would close it, as `told` says. It
     /// records that the item left when `records_left`, as for an item dropped, and its place in its
-    /// area goes, since only an item the roadmap plans has one.
+    /// area and what it awaits go, since only an item the roadmap plans has them.
     Kept {
         issue: Issue,
         told: Told,
@@ -282,6 +314,8 @@ pub(crate) enum Field {
     Area,
     /// Its place in its area, which it records under [`ORDER_KEY`].
     Place,
+    /// What it awaits, which it records under [`AWAITS_KEY`].
+    Awaits,
 }
 
 /// What a run puts on, or takes off, an item's issue and the unfinished sub-issues under it of the
@@ -737,8 +771,8 @@ impl Board<'_> {
 
     /// What of `issue` differs from `item`, whose planned scopes are `scopes`: every field while
     /// the issue records no branch, and once it records one, as the work's own issue, only the
-    /// item's area and its place there, which say where the roadmap puts the work rather than
-    /// what it is.
+    /// item's area, its place there and what it awaits, which say where the roadmap puts the work
+    /// and what is in its way rather than what it is.
     fn differences(
         &self,
         issue: &Issue,
@@ -747,16 +781,14 @@ impl Board<'_> {
     ) -> Vec<Field> {
         let mut differing = Vec::new();
         if !issue_branch::records_one(issue) {
-            let refs = refs_json(item);
-            let recorded_refs = match issue.metadata.get(REFS_KEY) {
-                Some(MetadataValue::String(json)) => Some(json.clone()),
-                _ => None,
-            };
             let scopes = scopes.cloned().unwrap_or_default();
             differing.extend([
                 (Field::Title, issue.title != item.title),
                 (Field::Description, issue.description != described(item)),
-                (Field::Refs, recorded_refs != refs),
+                (
+                    Field::Refs,
+                    recorded_json(issue, REFS_KEY) != list_json(&item.refs).as_deref(),
+                ),
                 (
                     Field::PlannedScopes,
                     planned_scopes::declaring(issue, scopes, self.now).changed,
@@ -768,6 +800,10 @@ impl Board<'_> {
             (
                 Field::Place,
                 order_of(issue) != self.places.get(&item.key).copied(),
+            ),
+            (
+                Field::Awaits,
+                recorded_json(issue, AWAITS_KEY) != list_json(&item.awaits).as_deref(),
             ),
         ]);
         differing
@@ -894,7 +930,7 @@ impl Board<'_> {
                 )?;
                 self.multica
                     .set_metadata(&issue.id, LEFT_KEY, &self.now.to_string())?;
-                self.unplace(&issue)?;
+                self.unplan(&issue)?;
                 Ok(Did::Noted(issue.key))
             }
             Step::Kept {
@@ -906,7 +942,7 @@ impl Board<'_> {
                     self.multica
                         .set_metadata(&issue.id, LEFT_KEY, &self.now.to_string())?;
                 }
-                self.unplace(&issue)?;
+                self.unplan(&issue)?;
                 Ok(Did::Told(told))
             }
             Step::Told(told) => Ok(Did::Told(told)),
@@ -1041,13 +1077,24 @@ impl Board<'_> {
         Ok(())
     }
 
-    /// Takes away the place `issue` records in its area, if any, as its item leaves the roadmap
-    /// while the issue stays open: only an item the roadmap plans has one.
-    fn unplace(&self, issue: &Issue) -> Result<(), MulticaError> {
-        if order_of(issue).is_some() {
-            self.multica.delete_metadata(&issue.id, ORDER_KEY)?;
+    /// Takes away the place in its area and what it awaits that `issue` records, if any, as its item
+    /// leaves the roadmap while the issue stays open: only an item the roadmap plans has them.
+    fn unplan(&self, issue: &Issue) -> Result<(), MulticaError> {
+        for key in [ORDER_KEY, AWAITS_KEY] {
+            if issue.metadata.contains_key(key) {
+                self.multica.delete_metadata(&issue.id, key)?;
+            }
         }
         Ok(())
+    }
+
+    /// Records `list` on `issue` under `key` as a JSON array, or takes the record away when `list`
+    /// is empty.
+    fn record_list(&self, issue: &Issue, key: &str, list: &[String]) -> Result<(), MulticaError> {
+        match list_json(list) {
+            Some(json) => self.multica.set_metadata(&issue.id, key, &json),
+            None => self.multica.delete_metadata(&issue.id, key),
+        }
     }
 
     /// Writes `fields` of `item` on `issue`, but its area, which [`Board::carry_area`] records.
@@ -1072,10 +1119,7 @@ impl Board<'_> {
             },
         )?;
         if fields.contains(&Field::Refs) {
-            match refs_json(item) {
-                Some(json) => self.multica.set_metadata(&issue.id, REFS_KEY, &json)?,
-                None => self.multica.delete_metadata(&issue.id, REFS_KEY)?,
-            }
+            self.record_list(issue, REFS_KEY, &item.refs)?;
         }
         if fields.contains(&Field::PlannedScopes) {
             planned_scopes::declare(
@@ -1092,6 +1136,9 @@ impl Board<'_> {
                     .set_metadata_number(&issue.id, ORDER_KEY, *place)?,
                 None => self.multica.delete_metadata(&issue.id, ORDER_KEY)?,
             }
+        }
+        if fields.contains(&Field::Awaits) {
+            self.record_list(issue, AWAITS_KEY, &item.awaits)?;
         }
         Ok(())
     }
@@ -1266,24 +1313,34 @@ fn left_note(key: &str, reopens: bool, sub_issues_open: bool, ran_in: &RanIn) ->
     note
 }
 
-/// `item`'s refs as its issue records them, or `None` when it has none.
-fn refs_json(item: &PlannedItem) -> Option<String> {
-    (!item.refs.is_empty())
-        .then(|| serde_json::to_string(&item.refs).expect("refs are plain strings"))
+/// `list` as an item's issue records it, or `None` when it is empty.
+fn list_json(list: &[String]) -> Option<String> {
+    (!list.is_empty()).then(|| serde_json::to_string(list).expect("the entries are plain strings"))
+}
+
+/// The text `issue` records under `key`, if it records text there.
+fn recorded_json<'a>(issue: &'a Issue, key: &str) -> Option<&'a str> {
+    match issue.metadata.get(key) {
+        Some(MetadataValue::String(json)) => Some(json),
+        _ => None,
+    }
 }
 
 /// The description of `item`'s issue, as Multica keeps it: where to change it, first so that it is
-/// read before the description is edited here and stays out of the brief's last section, then its
-/// brief drawn. Multica drops a description's last line break, so it ends without one.
+/// read before the description is edited here and stays out of the brief's last section, then what
+/// it awaits, and its brief drawn. Multica drops a description's last line break, so it ends without
+/// one.
 fn described(item: &PlannedItem) -> String {
     let note = format!(
         "> 로드맵 항목 `{}`입니다. 일이 시작되기 전까지 제목과 설명은 [원본]({})을 따르니, 고칠 것은 원본에서 고치고 의견은 댓글로 남겨 주세요.",
         item.key, item.source
     );
-    match &item.brief {
-        Some(brief) => format!("{note}\n\n{}", brief::markdown(brief)),
-        None => note,
+    let mut sections = vec![note];
+    if !item.awaits.is_empty() {
+        sections.push(brief::section("Waiting for", &item.awaits));
     }
+    sections.extend(item.brief.as_deref().map(brief::markdown));
+    sections.join("\n\n")
 }
 
 fn listed_keys<'a>(keys: impl Iterator<Item = &'a IssueKey>) -> String {
@@ -1299,6 +1356,7 @@ impl Field {
             Self::PlannedScopes => "planned scopes",
             Self::Area => "area",
             Self::Place => "place in its area",
+            Self::Awaits => "waits",
         }
     }
 }
@@ -1857,6 +1915,65 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_item_s_issue_shows_and_records_what_it_awaits_whether_or_not_it_records_a_branch() {
+        let awaiting = |waits: &[&str]| {
+            let mut item = planned("sign-in", "Sign-in");
+            item["awaits"] = json!(waits);
+            item["brief"] = json!({
+                "background": ["Only passwords sign people in."], "goal": ["A link signs people in."],
+                "impact": ["App users"], "acceptance_criteria": ["A link signs in once."]
+            });
+            json!([item])
+        };
+        let board = Board::new();
+        declared(&board);
+        items(
+            &board,
+            &awaiting(&["메일 팀이 발송 도메인을 엽니다.", "보안 팀의 답"]),
+        );
+        said(&board);
+        let recorded = || board.read(20, "meta-coflight.roadmap_awaits");
+        assert!(
+            board.read(20, "description").is_some_and(|description| {
+                description.contains("남겨 주세요.\n\n### Waiting for\n- 메일 팀이 발송 도메인을 엽니다.\n- 보안 팀의 답\n\n### Background\n")
+            })
+        );
+        assert_eq!(
+            recorded().as_deref(),
+            Some(r#"["메일 팀이 발송 도메인을 엽니다.","보안 팀의 답"]"#)
+        );
+        let writes = board.writes();
+        assert_eq!(said(&board), "`sign-in`: APP-20 is as the item says.\n");
+        assert_eq!(board.writes(), writes);
+
+        items(&board, &awaiting(&["보안 팀의 답"]));
+        assert_eq!(
+            said(&board),
+            "`sign-in`: brought the description and waits of APP-20 to the item.\n"
+        );
+
+        // The work's own issue keeps its description, and goes on saying what is in its way.
+        let description = board.read(20, "description");
+        fs::write(
+            board
+                .root
+                .path()
+                .join("issues/issue-20/meta-coflight.branch"),
+            "feature/sign-in",
+        )
+        .unwrap();
+        items(&board, &awaiting(&[]));
+        assert_eq!(
+            said(&board),
+            "`sign-in`: brought the waits of APP-20 to the item.\n"
+        );
+        assert_eq!(
+            (recorded(), board.read(20, "description")),
+            (None, description)
+        );
+    }
+
     /// Adds `APP-<number>` in `status` as a sub-issue of `APP-<parent>`.
     fn sub_issue(board: &Board, number: u32, status: &str, parent: u32) {
         board.issue(number, status, None);
@@ -2074,15 +2191,20 @@ mod tests {
     }
 
     #[test]
-    fn an_item_issue_left_open_after_its_item_leaves_the_roadmap_gives_up_its_place() {
+    fn an_item_issue_left_open_after_its_item_leaves_the_roadmap_gives_up_its_place_and_waits() {
         let board = Board::new();
         declared(&board);
+        let waiting = |key: &str, title: &str| {
+            let mut item = in_area(key, title, "Accounts");
+            item["awaits"] = json!(["보안 팀의 답"]);
+            item
+        };
         items_in_order(
             &board,
             &json!([
-                in_area("sign-in", "Sign-in", "Accounts"),
-                in_area("reset", "Reset", "Accounts"),
-                in_area("export", "Export", "Accounts")
+                waiting("sign-in", "Sign-in"),
+                waiting("reset", "Reset"),
+                waiting("export", "Export")
             ]),
         );
         said(&board);
@@ -2117,6 +2239,7 @@ mod tests {
                 board.read(number, "status"),
                 board.read(number, "meta-coflight.roadmap_area"),
                 board.read(number, "meta-coflight.roadmap_order"),
+                board.read(number, "meta-coflight.roadmap_awaits"),
                 board.read(number, "meta-coflight.roadmap_left").is_some(),
             )
         };
@@ -2126,9 +2249,9 @@ mod tests {
         assert_eq!(
             [recorded(20), recorded(21), recorded(22)],
             [
-                (status("backlog"), accounts(), None, false),
-                (status("backlog"), accounts(), None, true),
-                (status("todo"), accounts(), None, true)
+                (status("backlog"), accounts(), None, None, false),
+                (status("backlog"), accounts(), None, None, true),
+                (status("todo"), accounts(), None, None, true)
             ]
         );
 

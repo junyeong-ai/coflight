@@ -16,18 +16,27 @@ pub(crate) fn markdown(brief: &Brief) -> String {
         if entries.is_empty() {
             continue;
         }
-        let mut section = format!("### {}", field.heading());
-        for (number, entry) in (1..).zip(entries) {
-            let entry = entry.trim();
-            let _ = if field == BriefField::AcceptanceCriteria {
-                write!(section, "\n{number}. {entry}")
-            } else {
-                write!(section, "\n- {entry}")
-            };
-        }
-        sections.push(section);
+        sections.push(if field == BriefField::AcceptanceCriteria {
+            drawn(field.heading(), entries, |number| format!("{number}."))
+        } else {
+            section(field.heading(), entries)
+        });
     }
     sections.join("\n\n")
+}
+
+/// `entries` as a list under `heading`, as a brief's field is drawn.
+pub(crate) fn section(heading: &str, entries: &[String]) -> String {
+    drawn(heading, entries, |_| "-".to_owned())
+}
+
+/// `entries` under `heading`, each after the bullet `bullet` gives for its number, from 1.
+fn drawn(heading: &str, entries: &[String], bullet: impl Fn(usize) -> String) -> String {
+    let mut section = format!("### {heading}");
+    for (number, entry) in (1..).zip(entries) {
+        let _ = write!(section, "\n{} {}", bullet(number), entry.trim());
+    }
+    section
 }
 
 #[cfg(test)]

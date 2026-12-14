@@ -74,7 +74,9 @@ needed. The maintainer had Coflight tell people of it.
 7. **The work under an item moves the item issue.** Starting work under it moves it to in progress. It closes once the
    roadmap no longer plans it and every sub-issue is finished, whichever of the two comes later. While the roadmap
    still plans an item whose sub-issues are all finished, the issue stays in progress, and the work-in-flight doc says
-   no sub-issue of it is in progress.
+   no sub-issue of it is in progress, or
+   [what it waits for](a-roadmap-says-what-an-item-waits-for-and-coflight-shows-it-without-judging-it.md) when the
+   roadmap names it.
 8. **Work left under a finished item issue is a person's to decide.** The roadmap says what became of the item, not of
    work under it that was not over. Coflight moves none of it, and lists it among what waits on a person.
 

@@ -243,20 +243,21 @@ coflight roadmap
   each unfinished sub-issue under it, so planners filter the board by area. `coflight work start --parent`
   puts it on the issue it starts. Coflight creates a missing label and never deletes, renames or recolours
   one, since people may use it; an item that changes area has the old area's label taken off its issues.
-- In a roadmap that says it is `ordered`, the item issue also records its place in its area. Both follow
-  the roadmap even after a branch takes the item issue over.
+- In a roadmap that says it is `ordered`, the item issue also records its place in its area, and one
+  whose item `awaits` something records what. All three follow the roadmap even after a branch takes the
+  item issue over. The description lists what the item awaits first, under `Waiting for`.
 - An item issue a person keeps open, in `backlog` or in a status of its project's own workflow, after the
-  roadmap says the item was done or dropped gives up its place. One kept after `done` still counts in
-  [the summary by area](work-in-flight.md#the-roadmap-by-area) until a person closes it; one kept after
-  `dropped` does not.
+  roadmap says the item was done or dropped gives up its place and what it awaits. One kept after `done`
+  still counts in [the summary by area](work-in-flight.md#the-roadmap-by-area) until a person closes it;
+  one kept after `dropped` does not.
 - An item the roadmap answers `unknown` for: Coflight closes its issue once the sub-issues the work was
   split into are all finished; otherwise it comments once, asking a person to close it, `done` when
   finished and `cancelled` when given up.
 - Closing an item issue, Coflight leaves one comment opening with `/note` saying why, with the roadmap's
   `reason` line when it gives one. The same holds when a work verb closes it after its last sub-issue.
 - While the roadmap still plans an item, its issue stays in progress even when all its sub-issues are
-  finished, waiting for the next work under it. [Work in flight](work-in-flight.md) marks it as having no
-  sub-issue in progress.
+  finished. [Work in flight](work-in-flight.md) says what the item awaits, or, when the roadmap names
+  nothing, that no sub-issue of it is in progress.
 - Coflight does not reopen an issue it closed on a `done` answer, nor one a person closed on the board. To
   reopen one, move it to an unfinished status.
 - An item titled like another unfinished item issue fails, because Multica creates no such issue: rename it
@@ -283,7 +284,7 @@ repository.
 |---|---|---|
 | Title (`start --title`, an item's `title`) | A sentence saying what changes once the work is done, telling it apart from other work in the project. A repository with several areas puts the area before an item's title (`결제: …`) | Branch names, commit type prefixes, plan slugs |
 | Description of the work (`start --description`, the brief flags) | Work under a roadmap item (`--parent`): one or two sentences of why, with `--description`. Work with no item (`--no-parent`): this is the only place the board explains it, so pass a brief field by field instead (`--background`, `--goal`, `--non-goal`, `--impact`, `--acceptance-criterion`, once per entry) | The spec in the source: two copies drift. Paths and addresses of files only on the work branch. Values Coflight adds itself, such as planned scopes |
-| An item's brief (`brief`) | A list per field. Coflight puts the source link (`source`) at the top of the description; with no brief, it puts only a placeholder | The spec agents follow (technical conditions, file paths). Schedule, assignee, progress and waits, which Multica's due date and assignee, comments and blocking relations hold |
+| An item's brief (`brief`) | A list per field. Coflight puts the source link (`source`) at the top of the description; with no brief, it puts only a placeholder | The spec agents follow (technical conditions, file paths). Schedule, assignee and progress, which Multica's due date, assignee and comments hold. What the item waits for, which its `awaits` or a blocking relation holds |
 | Comment (`--message`, a branch fact's `message`, `--commit`) | At most one per verb call. The message is the comment's first line, the only part inboxes and notifications show: the one line a person needs then (what review found, what waits on whom, what landing changed, what comes next), with the commit at that point | Progress that changes every pass: each change adds a comment and buries the inbox and the timeline. Words that need the code to make sense (finding grades, file paths, identifiers) |
 | Status | The verbs move it ([How the status moves](#how-the-status-moves)) | |
 

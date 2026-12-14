@@ -17,6 +17,7 @@ use super::{
     SHOWN, StartedItem, Tracked, WorkInFlight,
 };
 use crate::planned_scopes::Planned;
+use crate::roadmap::Awaited;
 use crate::snapshot::{self, Published, ScopesFrom};
 use crate::{marker, sha256};
 
@@ -318,7 +319,7 @@ fn by_area(body: &mut String, work: &WorkInFlight) {
                 area.under_way.len().to_string(),
                 area.none_under_way.len().to_string(),
                 area.waiting.len().to_string(),
-                area.not_started.to_string(),
+                not_started_cell(area),
             ];
             if shows_next {
                 row.push(
@@ -593,6 +594,14 @@ fn area_cell(area: &Area<'_>) -> String {
     area.name.map_or_else(|| "영역 없음".to_owned(), cell)
 }
 
+/// How many items of `area` have not started, and how many of them wait on something first.
+fn not_started_cell(area: &Area<'_>) -> String {
+    match area.not_started_waiting {
+        0 => area.not_started.to_string(),
+        waiting => format!("{} (기다림 {waiting})", area.not_started),
+    }
+}
+
 fn group_cell(grouping: &Grouping) -> String {
     match grouping {
         Grouping::Project(project) => cell(&project.title),
@@ -658,15 +667,25 @@ fn snapshot_text(tracked: &Tracked) -> String {
     text
 }
 
-/// The issue's status, and, for a roadmap item's issue in a started status, that no sub-issue of it
-/// is under way ([`WorkInFlight::no_sub_issue_under_way`]).
+/// The issue's status, and, for a roadmap item's issue in a started status no sub-issue of which is
+/// under way ([`WorkInFlight::no_sub_issue_under_way`]), what its roadmap says it awaits, or that
+/// none is under way when it names nothing.
 fn status_cell(tracked: &Tracked, work: &WorkInFlight) -> String {
     let status = format!("`{}`", tracked.issue.status);
-    if work.no_sub_issue_under_way(tracked) {
-        format!("{status}<br>진행 중인 하위 이슈 없음")
-    } else {
-        status
+    if !work.no_sub_issue_under_way(tracked) {
+        return status;
     }
+    let why = match Awaited::of(&tracked.issue) {
+        Awaited::Nothing => "진행 중인 하위 이슈 없음".to_owned(),
+        Awaited::Unreadable => "기다림: 읽을 수 없음".to_owned(),
+        Awaited::Waits { first, others } if others.is_empty() => {
+            format!("기다림: {}", cell(first.trim()))
+        }
+        Awaited::Waits { first, others } => {
+            format!("기다림: {} 외 {}건", cell(first.trim()), others.len())
+        }
+    };
+    format!("{status}<br>{why}")
 }
 
 fn recorded_cell(tracked: &Tracked, time: &impl Fn(Timestamp) -> String) -> String {
@@ -1249,8 +1268,8 @@ mod tests {
              \n\
              | 영역 | 진행 중 | 진행 중인 하위 이슈 없음 | 기다림 | 시작 전 | 다음 항목 |\n\
              | --- | --- | --- | --- | --- | --- |\n\
-             | Accounts | 1 | 1 | 0 | 2 | [APP-2](mention://issue/issue-2) Work 2 |\n\
-             | Billing | 0 | 0 | 1 | 1 | [APP-6](mention://issue/issue-6) Work 6 |\n\
+             | Accounts | 1 | 1 | 0 | 2 (기다림 1) | [APP-2](mention://issue/issue-2) Work 2 |\n\
+             | Billing | 0 | 0 | 2 | 1 | [APP-6](mention://issue/issue-6) Work 6 |\n\
              | 영역 없음 | 0 | 0 | 0 | 1 |  |\n\
              \n\
              | 영역 | 시작한 항목 | 상태 | 끝나지 않은 하위 이슈 |\n\
@@ -1258,6 +1277,7 @@ mod tests {
              | Accounts | [APP-1](mention://issue/issue-1) Work 1 | `in_progress` | 2 |\n\
              | Accounts | [APP-16](mention://issue/issue-16) Work 16 | `in_progress`<br>진행 중인 하위 이슈 없음 | 0 |\n\
              | Billing | [APP-4](mention://issue/issue-4) Work 4 | `blocked` | 0 |\n\
+             | Billing | [APP-17](mention://issue/issue-17) Work 17 | `in_progress`<br>기다림: The bank \\| opens the account 외 1건 | 0 |\n\
              \n\
              branch를 기록한 이슈 중 항목 이슈 아래에 없는 이슈는 2건입니다.\n",
             "{ordered}"
@@ -1272,7 +1292,7 @@ mod tests {
         let unordered = shown(false);
         assert!(
             part(&unordered, "영역별 로드맵").contains(
-                "| 영역 | 진행 중 | 진행 중인 하위 이슈 없음 | 기다림 | 시작 전 |\n| --- | --- | --- | --- | --- |\n| Accounts | 1 | 1 | 0 | 2 |\n"
+                "| 영역 | 진행 중 | 진행 중인 하위 이슈 없음 | 기다림 | 시작 전 |\n| --- | --- | --- | --- | --- |\n| Accounts | 1 | 1 | 0 | 2 (기다림 1) |\n"
             ) && !unordered.contains("다음 항목"),
             "{unordered}"
         );

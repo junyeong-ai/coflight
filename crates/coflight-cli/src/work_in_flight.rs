@@ -18,6 +18,7 @@ use coflight_multica::{
 use jiff::Timestamp;
 
 use crate::branches::Absent;
+use crate::roadmap::Awaited;
 use crate::scope_notice::{self, SharedScope};
 use crate::snapshot::Published;
 use crate::{issue_branch, issue_comment, roadmap};
@@ -589,6 +590,7 @@ impl WorkInFlight {
             none_under_way: Vec::new(),
             waiting: Vec::new(),
             not_started: 0,
+            not_started_waiting: 0,
             next: None,
         };
         // By place, then by number, an item with no place first: the first not started with a
@@ -596,6 +598,9 @@ impl WorkInFlight {
         for tracked in items {
             if !tracked.under_way {
                 area.not_started += 1;
+                if Awaited::of(&tracked.issue) != Awaited::Nothing {
+                    area.not_started_waiting += 1;
+                }
                 if area.next.is_none() && roadmap::order_of(&tracked.issue).is_some() {
                     area.next = Some(tracked);
                 }
@@ -610,10 +615,12 @@ impl WorkInFlight {
             };
             if tracked.issue.status == StatusKey::blocked() {
                 area.waiting.push(started);
-            } else if self.no_sub_issue_under_way(tracked) {
+            } else if !self.no_sub_issue_under_way(tracked) {
+                area.under_way.push(started);
+            } else if Awaited::of(&tracked.issue) == Awaited::Nothing {
                 area.none_under_way.push(started);
             } else {
-                area.under_way.push(started);
+                area.waiting.push(started);
             }
         }
         area
@@ -702,12 +709,16 @@ pub(crate) struct Area<'a> {
     pub(crate) under_way: Vec<StartedItem<'a>>,
     /// The items started and not waiting under which no work is under way
     /// ([`WorkInFlight::no_sub_issue_under_way`]), such as one whose last sub-issue landed while the
-    /// roadmap still plans it: counted apart, so an area's work under way counts only work moving.
+    /// roadmap still plans it, naming nothing it awaits: counted apart, so an area's work under way
+    /// counts only work moving, and its items waiting only those something is in the way of.
     pub(crate) none_under_way: Vec<StartedItem<'a>>,
-    /// The items in `blocked`.
+    /// The items in `blocked`, and those started under which no work is under way and whose roadmap
+    /// names what they await ([`Awaited`]).
     pub(crate) waiting: Vec<StartedItem<'a>>,
     /// How many items have not started.
     pub(crate) not_started: usize,
+    /// How many of those the roadmap names something they await for.
+    pub(crate) not_started_waiting: usize,
     /// The item not started with the lowest place, when one records a place: the next, when the
     /// roadmap lists each area's items in the order work takes them.
     pub(crate) next: Option<&'a Tracked>,
@@ -831,8 +842,10 @@ esac
 
     /// The issues of a roadmap in areas and of the work around it, as `multica issue list` lists
     /// them, its items recording their places when `ordered`. Accounts plans APP-1, under way with
-    /// two unfinished sub-issues, and APP-2 and APP-3, not started; Billing plans APP-4, waiting,
-    /// and APP-6, not started, and holds APP-5, which left the roadmap; APP-7 records no area.
+    /// two unfinished sub-issues though it awaits something, APP-16, under which nothing is, and
+    /// APP-2 and APP-3, not started, APP-3 awaiting something; Billing plans APP-4 and APP-17,
+    /// waiting, the one `blocked` and the other awaiting two things, and APP-6, not started, and
+    /// holds APP-5, which left the roadmap; APP-7 records no area.
     /// APP-8, and APP-9 under APP-12, record a branch under no item issue; APP-15 records one under
     /// APP-11, a sub-issue of APP-1, APP-13 one under an issue not gathered, and APP-14 one in no
     /// project.
@@ -860,12 +873,17 @@ esac
         waiting["metadata"]["coflight.branch"] = "coflight/APP-4".into();
         let mut left = item(5, "todo", Some("Billing"), Some(2));
         left["metadata"]["coflight.roadmap_left"] = "2026-12-03T09:00:00Z".into();
+        let awaiting = |mut item: Value, waits: &[&str]| {
+            item["metadata"]["coflight.roadmap_awaits"] = json!(waits).to_string().into();
+            item
+        };
         let mut elsewhere = work(14, "in_progress", None, true);
         elsewhere["project_id"] = Value::Null;
         json!({"issues": [
-            item(1, "in_progress", Some("Accounts"), Some(1)),
+            awaiting(item(1, "in_progress", Some("Accounts"), Some(1)), &["The security team's answer"]),
             item(16, "in_progress", Some("Accounts"), Some(4)),
-            item(3, "backlog", Some("Accounts"), Some(3)),
+            awaiting(item(3, "backlog", Some("Accounts"), Some(3)), &["The mail team opens the domain"]),
+            awaiting(item(17, "in_progress", Some("Billing"), Some(4)), &["The bank | opens the account", "A price"]),
             item(2, "todo", Some("Accounts"), Some(2)),
             waiting,
             left,
@@ -1019,7 +1037,7 @@ esac
                     started(&area.under_way),
                     started(&area.none_under_way),
                     started(&area.waiting),
-                    area.not_started,
+                    (area.not_started, area.not_started_waiting),
                     area.next.map(|next| next.issue.key.as_ref()),
                 )
             })
@@ -1032,18 +1050,18 @@ esac
                     vec![("APP-1", 2)],
                     vec![("APP-16", 0)],
                     vec![],
-                    2,
+                    (2, 1),
                     Some("APP-2")
                 ),
                 (
                     Some("Billing"),
                     vec![],
                     vec![],
-                    vec![("APP-4", 0)],
-                    1,
+                    vec![("APP-4", 0), ("APP-17", 0)],
+                    (1, 0),
                     Some("APP-6")
                 ),
-                (None, vec![], vec![], vec![], 1, None),
+                (None, vec![], vec![], vec![], (1, 0), None),
             ]
         );
         assert_eq!(roadmap.outside_items, 2);
