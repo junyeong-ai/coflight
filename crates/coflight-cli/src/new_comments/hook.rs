@@ -3,28 +3,35 @@
 //! repository places one command in its hook settings. The comments an answer holds are marked read
 //! once it is written, so it holds only what reaches the model: no more than each CLI keeps of a
 //! hook's context, nothing once the hook's time is past, and nothing for an event whose context the
-//! CLI does not show. It never fails the hook: it ends with success whatever happens and says on
-//! stderr, which neither CLI shows the model, why it answered nothing.
+//! CLI does not show. Where no issue records the branch there is no comment to bring, and it tells a
+//! local session once that its work is on no issue ([`unlinked`]). It never fails the hook: it ends
+//! with success whatever happens and says on stderr, which neither CLI shows the model, why it
+//! answered nothing.
 
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use coflight_multica::{IssueKey, Multica};
+use coflight_multica::{IssueKey, Multica, MulticaError};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
+use self::unlinked::Unlinked;
 use super::{Heard, Held, IssueComments, ReadError, describe_comment};
+use crate::base_branch::BaseBranchError;
 use crate::git::{Git, GitError};
+use crate::issue_branch::{self, BranchError, OnBranch};
 use crate::issue_comment;
 use crate::sha256;
 
-/// How long the hook's reads of Multica may take in all, waiting for the checkout's other readers
-/// of the issue included. Claude Code cancels a `UserPromptSubmit` hook after 30 seconds unless its
-/// settings say otherwise, and drops what it printed; this leaves half of that to starting, reading
-/// git and writing, and bounds how long a Multica that does not answer holds a prompt or a tool
-/// call.
+mod unlinked;
+
+/// How long the hook's reads of Multica and git may take in all, waiting for the checkout's other
+/// readers of the issue included. Claude Code cancels a `UserPromptSubmit` hook after 30 seconds
+/// unless its settings say otherwise, and drops what it printed; this leaves half of that to
+/// starting and writing, and bounds how long a Multica that does not answer holds a prompt or a
+/// tool call.
 pub(crate) const TIME_TO_READ: Duration = Duration::from_secs(15);
 
 /// The most the context may hold, in bytes of UTF-8. Past about 10,000, each agent CLI cuts a hook's
@@ -112,10 +119,24 @@ pub(crate) enum HookError {
     NoBranch,
     #[error("no issue records the branch {branch}")]
     NoIssue { branch: String },
+    #[error(
+        "several finished issues and no unfinished one record the branch {branch}, so none is its issue"
+    )]
+    SeveralFinished { branch: String },
+    #[error(transparent)]
+    Multica(#[from] MulticaError),
+    #[error(transparent)]
+    Branch(#[from] BranchError),
+    #[error(transparent)]
+    BaseBranch(#[from] BaseBranchError),
     #[error(transparent)]
     Read(#[from] ReadError),
     #[error("cannot keep when this checkout last read Multica for its branch, in {path}: {cause}")]
     LastRead { path: PathBuf, cause: io::Error },
+    #[error(
+        "cannot keep what this checkout found of a branch no issue records, in {path}: {cause}"
+    )]
+    Judged { path: PathBuf, cause: io::Error },
     #[error("cannot write the answer: {cause}")]
     Output { cause: io::Error },
 }
@@ -136,8 +157,10 @@ pub(crate) enum Run {
 
 /// What answering a hook is given beside its input.
 pub(crate) struct Answering {
-    /// Multica, its calls ended by the hook's deadline, [`TIME_TO_READ`] from its start.
+    /// Multica, whose calls the hook ends by its deadline.
     pub(crate) multica: Multica,
+    /// When every read must have ended, [`TIME_TO_READ`] from the hook's start.
+    pub(crate) deadline: Instant,
     /// The process's current directory, where the hook reads when its input names none.
     pub(crate) directory: io::Result<PathBuf>,
     /// Whether the hook runs in a Multica run.
@@ -193,7 +216,8 @@ fn answer_or_say_why(
             .directory
             .map_err(|cause| HookError::Directory { cause })?,
     };
-    let git = Git::discover(&directory)?;
+    let git = Git::discover(&directory)?.with_deadline(answering.deadline);
+    let multica = answering.multica.with_deadline(answering.deadline);
     let Some(branch) = git.current_branch()? else {
         return Err(HookError::NoBranch);
     };
@@ -203,10 +227,24 @@ fn answer_or_say_why(
     }
     // Kept before reading, so that a Multica that does not answer holds one tool call, not each.
     last_read.write(answering.now)?;
-    let Some(IssueComments { key, mut unread }) = super::of_checkout(&git, &answering.multica)?
-    else {
-        return Err(HookError::NoIssue { branch });
+    let catalog = multica.status_catalog()?;
+    let issue = match issue_branch::issue_on(&multica, &catalog, &branch, &git.repository()?)? {
+        OnBranch::Unfinished(issue) | OnBranch::Finished(issue) => issue,
+        OnBranch::SeveralFinished(_) => return Err(HookError::SeveralFinished { branch }),
+        OnBranch::Nothing => {
+            // A run's work shows on the issue Multica started it for.
+            let unlinked = match reader {
+                Reader::LocalSession => Unlinked::of(&git, &multica, &branch)?,
+                Reader::Run => None,
+            };
+            let Some(unlinked) = unlinked else {
+                return Err(HookError::NoIssue { branch });
+            };
+            add_context(out, event, &unlinked.context())?;
+            return unlinked.told();
+        }
     };
+    let IssueComments { key, mut unread } = super::of_issue(&git, &multica, issue)?;
     if reader == Reader::Run {
         unread.leave_out(|heard| {
             heard.on_item.is_none()
@@ -216,12 +254,7 @@ fn answer_or_say_why(
     }
     let told = Told::of(&key, unread.heard(), reader);
     if let Some(context) = &told.context {
-        let answer = serde_json::json!({
-            "hookSpecificOutput": {"hookEventName": event.name(), "additionalContext": context}
-        });
-        writeln!(out, "{answer}")
-            .and_then(|()| out.flush())
-            .map_err(|cause| HookError::Output { cause })?;
+        add_context(out, event, context)?;
     }
     let left = unread.heard().len() - told.shown;
     unread.mark_read_oldest(told.shown)?;
@@ -230,6 +263,16 @@ fn answer_or_say_why(
         last_read.clear()?;
     }
     Ok(())
+}
+
+/// Answers `event` on `out` with `context`, in the form both agent CLIs add to the session.
+fn add_context(out: &mut dyn Write, event: Event, context: &str) -> Result<(), HookError> {
+    let answer = serde_json::json!({
+        "hookSpecificOutput": {"hookEventName": event.name(), "additionalContext": context}
+    });
+    writeln!(out, "{answer}")
+        .and_then(|()| out.flush())
+        .map_err(|cause| HookError::Output { cause })
 }
 
 /// Who the session answers to, which says how it is to take the comments.
@@ -373,22 +416,9 @@ impl LastRead {
             .is_some_and(|at| at <= now && now.duration_since(at) < interval)
     }
 
-    /// Keeps `at` as the last read, replacing the file whole so a reader never sees half of one,
-    /// through a temporary file of its own, so hooks writing at once do not take each other's.
+    /// Keeps `at` as the last read.
     fn write(&self, at: Timestamp) -> Result<(), HookError> {
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir).map_err(|cause| self.failed(cause))?;
-        }
-        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let mut written =
-            tempfile::NamedTempFile::new_in(dir).map_err(|cause| self.failed(cause))?;
-        written
-            .write_all(at.to_string().as_bytes())
-            .map_err(|cause| self.failed(cause))?;
-        written
-            .persist(&self.path)
-            .map(drop)
-            .map_err(|error| self.failed(error.error))
+        keep(&self.path, &at.to_string()).map_err(|cause| self.failed(cause))
     }
 
     /// Forgets the last read, so the next event reads.
@@ -400,11 +430,20 @@ impl LastRead {
     }
 }
 
+/// Keeps `text` in the file at `path`, replacing it whole so a reader never sees half of one,
+/// through a temporary file of its own, so hooks writing at once do not take each other's.
+fn keep(path: &Path, text: &str) -> io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let mut written = tempfile::NamedTempFile::new_in(dir)?;
+    written.write_all(text.as_bytes())?;
+    written.persist(path).map(drop).map_err(|error| error.error)
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::time::Instant;
 
     use coflight_multica::IssueId;
 
@@ -445,7 +484,7 @@ mod tests {
 
     /// What the hook prints on stdout and on stderr for `event` in `cwd`, with the `multica` at
     /// `program` and its calls ended `within` from now.
-    fn answered_by(
+    pub(super) fn answered_by(
         program: &Path,
         within: Duration,
         event: &str,
@@ -462,7 +501,8 @@ mod tests {
             &mut out,
             &mut report,
             Answering {
-                multica: Multica::new(program).with_deadline(Instant::now() + within),
+                multica: Multica::new(program),
+                deadline: Instant::now() + within,
                 directory: Err(io::Error::other("the input names the directory")),
                 run,
                 now,
@@ -487,7 +527,7 @@ mod tests {
 
     /// The context an answer holds, checking that it is the one object both agent CLIs take for
     /// `event`, on one line.
-    fn context_of(out: &str, event: &str) -> String {
+    pub(super) fn context_of(out: &str, event: &str) -> String {
         assert!(out.ends_with('\n') && out.lines().count() == 1, "{out}");
         let answer: serde_json::Value = serde_json::from_str(out).unwrap();
         let specific = &answer["hookSpecificOutput"];
@@ -796,7 +836,8 @@ mod tests {
             &mut out,
             &mut report,
             Answering {
-                multica: Multica::new(&program).with_deadline(Instant::now() + TIME_TO_READ),
+                multica: Multica::new(&program),
+                deadline: Instant::now() + TIME_TO_READ,
                 directory: Err(io::Error::other("the input names the directory")),
                 run: Run::Outside,
                 now: at(NOW),

@@ -606,9 +606,13 @@ pub(crate) fn of_checkout(
     git: &Git,
     multica: &Multica,
 ) -> Result<Option<IssueComments>, ReadError> {
-    let Some(issue) = issue_branch::of_checkout(git, multica)? else {
-        return Ok(None);
-    };
+    issue_branch::of_checkout(git, multica)?
+        .map(|issue| of_issue(git, multica, issue))
+        .transpose()
+}
+
+/// The new comments of `issue`, whose work the checkout `git` is on, read with no listing.
+fn of_issue(git: &Git, multica: &Multica, issue: Issue) -> Result<IssueComments, ReadError> {
     let unread = read_new_once(
         git,
         multica,
@@ -616,10 +620,10 @@ pub(crate) fn of_checkout(
         &Listing::default(),
         &mut BTreeSet::new(),
     )?;
-    Ok(Some(IssueComments {
+    Ok(IssueComments {
         key: issue.key,
         unread,
-    }))
+    })
 }
 
 /// What one listing of the unfinished issues that record a clone's repository says, which the
@@ -915,8 +919,8 @@ mod tests {
     /// A `multica` that lists the issues recording a repository as `recording.json`, failing
     /// without it, the issues recording a branch as `branch-<branch, its / as ->.json` or none, an
     /// issue as `issue-<id>.json`, a timeline as `timeline-<id>.json` or none, the comments since a
-    /// time as `since-<id>.json` or none, and the members as Lee alone. Each call is appended to
-    /// `calls`.
+    /// time as `since-<id>.json` or none, the members as Lee alone, and no project. Each call is
+    /// appended to `calls`.
     pub(super) const FAKE_MULTICA: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 echo "$*" >> "$dir/calls"
@@ -933,6 +937,7 @@ case "$1 $2 $3" in
   "issue timeline "*) cat "$dir/timeline-$3.json" 2>/dev/null || echo '[]' ;;
   "issue comment list") cat "$dir/since-$4.json" 2>/dev/null || echo '[]' ;;
   "workspace member list") printf '%s' '[{"user_id": "lee", "name": "Lee"}]' ;;
+  "project list "*) echo '[]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 "#;

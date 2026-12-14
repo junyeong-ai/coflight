@@ -384,10 +384,12 @@ pub struct NewCommentsArgs {
     /// for `SessionStart`, `UserPromptSubmit` and `PostToolUse`, under a note on how to take them,
     /// as many as it keeps whole. In a Multica run it passes on only what Multica gives the run no
     /// other way: notes, comments on the roadmap item's issue and answers to the issue's questions.
-    /// Its reads of Multica take at most 15 seconds in all, so a Multica
-    /// that does not answer holds a prompt or a tool call no longer, and a `PostToolUse` reads
-    /// Multica at most every two minutes. It always exits with success, prints nothing when there
-    /// is nothing to add, and says on stderr why it answered nothing.
+    /// Outside a run, when no issue records the branch and it has commits the base branch lacks, it
+    /// tells the session so, once for the branch, with how to link the work to an issue. Its reads
+    /// take at most 15 seconds in all, so a Multica that does not answer holds a prompt or a tool
+    /// call no longer, and a `PostToolUse` reads Multica at most every two minutes. It always exits
+    /// with success, prints nothing when there is nothing to add, and says on stderr why it
+    /// answered nothing.
     #[arg(long)]
     hook: bool,
 }
@@ -435,8 +437,8 @@ pub struct NewCommentsError(Box<dyn Error + Send + Sync>);
 pub fn new_comments(args: &NewCommentsArgs, out: &mut dyn Write) -> Result<(), NewCommentsError> {
     if args.hook {
         let answering = new_comments::hook::Answering {
-            multica: Multica::from_env()
-                .with_deadline(Instant::now() + new_comments::hook::TIME_TO_READ),
+            multica: Multica::from_env(),
+            deadline: Instant::now() + new_comments::hook::TIME_TO_READ,
             directory: std::env::current_dir(),
             run: match RunContext::from_env() {
                 Ok(None) => new_comments::hook::Run::Outside,

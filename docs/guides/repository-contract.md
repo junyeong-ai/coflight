@@ -62,7 +62,9 @@ Adopt it one step at a time, as far as you need; the first step alone already sh
      sandbox runs ([multica-runs.md](multica-runs.md)).
 
 3. **Let sessions hear the board.** Hook `coflight new-comments --hook` into the agent CLI to bring the
-   board's comments into the session ([Watch and steer](local-sessions.md#watch-and-steer)). The session's
+   board's comments into the session, and to tell it once when its work is on no issue
+   ([Watch and steer](local-sessions.md#watch-and-steer)). Have the repository's instructions say which work
+   needs an issue. The session's
    agent runs `coflight ask` and `coflight note` from the shell to ask another issue or record an agreement
    ([Ask another issue](local-sessions.md#ask-another-issue)).
 4. **Put the roadmap on the board.** Declare the [roadmap command](#declare-the-roadmap), and run

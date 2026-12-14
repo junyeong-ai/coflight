@@ -399,6 +399,9 @@ What to know:
 - Without `--hook`, it prints what it received and marks it read, for a person or a script reading
   directly. Called where its output reaches no session, such as a git hook or a script that discards
   output, it marks comments read that the session never sees.
+- When no issue records the branch and it has commits the base branch lacks, the hook tells the session
+  once, with the commands that link the work to an issue ([Issue branch](#issue-branch)). It links nothing
+  itself. Commits made outside a session, and a session whose agent CLI runs no project hooks, are not told.
 - In a Multica run, the hook passes only what Multica does not give the run: notes opening with `/note`,
   comments on the roadmap item's issue, and answers to questions. Other comments on the run's issue
   Multica puts into the running turn or a next run, by its own rules
@@ -503,9 +506,10 @@ installed version.
 ### New comments hook
 
 `coflight new-comments --hook`, called by an agent CLI hook, always exits 0, so it never holds the
-session's work. It prints one JSON line the CLI takes only when there are comments to add; when there are
-none, or it cannot read them, it writes why in one line on standard error. The comments it prints are
-marked read as it prints them, so pass the output to the CLI unchanged.
+session's work. It prints one JSON line the CLI takes only when it has something to add: new comments, or
+that no issue records a branch with commits of its own. Otherwise it prints nothing, and writes why in one
+line on standard error when it could not read them or no issue records the branch. What it prints is not
+printed again, so pass the output to the CLI unchanged.
 
 ### The repository contract
 
