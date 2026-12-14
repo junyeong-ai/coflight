@@ -16,6 +16,7 @@ use coflight_multica::{
 };
 use jiff::Timestamp;
 
+use crate::branches::Absent;
 use crate::scope_notice::{self, SharedScope};
 use crate::snapshot::Published;
 use crate::{issue_branch, issue_comment, roadmap};
@@ -382,6 +383,13 @@ impl WorkInFlight {
         })
     }
 
+    /// The issues whose branch a `coflight branches` run found held neither by its checkout nor by
+    /// the remote, while the repository could not tell where the work stands: only a person can tell
+    /// whether the work goes on elsewhere or is over.
+    pub(crate) fn absent(&self) -> Vec<Listed<'_, Absent>> {
+        self.listed(|tracked| Absent::of(&tracked.issue))
+    }
+
     /// The issues of roadmap items the roadmap no longer plans that Coflight leaves to a person to
     /// close, since no unfinished sub-issue of them is gathered to close them when it finishes. A
     /// sub-issue in a project not gathered is not seen.
@@ -456,6 +464,7 @@ impl WorkInFlight {
         Decisions {
             stopped: self.stopped(),
             waiting: self.waiting_on_no_issue(),
+            absent: self.absent(),
             departed: self.departed(),
             sharing: self.sharing(),
         }
@@ -585,13 +594,18 @@ impl WorkInFlight {
 pub(crate) struct Decisions<'a> {
     pub(crate) stopped: Vec<Listed<'a, &'a IssueRun>>,
     pub(crate) waiting: Vec<Listed<'a, ()>>,
+    pub(crate) absent: Vec<Listed<'a, Absent>>,
     pub(crate) departed: Vec<Listed<'a, ()>>,
     pub(crate) sharing: Vec<Listed<'a, (&'a Tracked, Vec<SharedScope>)>>,
 }
 
 impl Decisions<'_> {
     pub(crate) fn count(&self) -> usize {
-        self.stopped.len() + self.waiting.len() + self.departed.len() + self.sharing.len()
+        self.stopped.len()
+            + self.waiting.len()
+            + self.absent.len()
+            + self.departed.len()
+            + self.sharing.len()
     }
 }
 

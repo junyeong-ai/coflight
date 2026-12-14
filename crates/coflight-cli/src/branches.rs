@@ -2,9 +2,11 @@
 //! as the command the repository's contract declares reads it from git, by the work verbs' rules,
 //! without a checkout of the branch. The repository says what is true; the run keeps the board to
 //! it, writes only what changed, and says so on the issue when it moves back a status someone moved
-//! by hand. A branch the repository cannot tell about is left as it is. A branch it says landed is
-//! taken as landed, as the roadmap's done is: asking whether the base branch holds it would refuse
-//! a repository that lands through another branch.
+//! by hand. A branch the repository cannot tell about is left as it is, unless neither the checkout
+//! nor the remote holds it: then its issue records so, for a person to decide whether the work goes
+//! on elsewhere or is over, and the record goes once the branch is held or told about again. A
+//! branch it says landed is taken as landed, as the roadmap's done is: asking whether the base
+//! branch holds it would refuse a repository that lands through another branch.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -36,6 +38,31 @@ use coflight_contract::CommitSha;
 
 /// The metadata key an issue records under what a run last brought it to.
 const BROUGHT_KEY: &str = "coflight.branch_state";
+
+/// The metadata key an issue records under that its branch was found absent ([`Absent`]).
+const ABSENT_KEY: &str = "coflight.branch_absent";
+
+/// That a run found the branch an issue records held neither by the checkout it ran in, as a local
+/// or fetched branch, nor by the remote, while the repository could not tell where its work stands.
+/// Only a person can tell whether the work goes on elsewhere or is over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Absent {
+    pub(crate) branch: String,
+    /// When a run first found so.
+    pub(crate) since: Timestamp,
+}
+
+impl Absent {
+    /// What `issue` records of its branch being absent, while it records that branch still.
+    pub(crate) fn of(issue: &Issue) -> Option<Self> {
+        let Some(MetadataValue::String(json)) = issue.metadata.get(ABSENT_KEY) else {
+            return None;
+        };
+        let absent: Self = serde_json::from_str(json).ok()?;
+        (issue_branch::recorded(issue).ok().flatten() == Some(absent.branch.as_str()))
+            .then_some(absent)
+    }
+}
 
 /// What a run is asked.
 #[derive(Debug, Clone, Default)]
@@ -104,8 +131,9 @@ pub(crate) enum Kept {
 #[derive(Debug)]
 pub(crate) enum Step {
     Bring(Box<Bringing>),
-    /// The repository cannot tell: nothing is written.
-    Unknown,
+    /// The repository cannot tell: nothing is written, but what the issue records of its branch
+    /// being absent.
+    Unknown(Box<Unknowing>),
     /// No unfinished issue of the repository records the branch: a run creates none.
     Untracked,
     Failed(String),
@@ -123,6 +151,24 @@ pub(crate) struct Bringing {
     before: Option<Brought>,
 }
 
+/// An issue whose branch the repository cannot tell about, with what holds the branch.
+#[derive(Debug)]
+pub(crate) struct Unknowing {
+    issue: Issue,
+    holding: Holding,
+}
+
+/// What holds a branch the repository cannot tell about.
+#[derive(Debug)]
+enum Holding {
+    /// The checkout or the remote: the work may go on there, and nothing is for a person yet.
+    Held,
+    /// Neither; `since` is when a run first found so, if the issue records it.
+    Neither { since: Option<Timestamp> },
+    /// Not the checkout, and the remote could not be asked, for the reason given.
+    Unasked(String),
+}
+
 /// What a run did to a branch's issue.
 #[derive(Debug)]
 pub(crate) enum Did {
@@ -130,8 +176,10 @@ pub(crate) enum Did {
         worked: Box<work::Worked>,
         /// The status someone had moved the issue to by hand, which the run moved it back from.
         moved_back: Option<StatusKey>,
+        /// Whether the run withdrew the record that the branch was absent.
+        found: bool,
     },
-    Unknown,
+    Unknown(Box<Unknowing>),
     Untracked,
     Failed(String),
 }
@@ -212,6 +260,7 @@ pub(crate) fn run(
         .map(|fact| {
             let branch = fact.branch().to_owned();
             let step = step(
+                git,
                 multica,
                 &reads,
                 fact,
@@ -312,8 +361,10 @@ fn listed<'a>(
     }
 }
 
-/// What `fact` asks of `issues`, the unfinished issues that record its branch.
+/// What `fact` asks of `issues`, the unfinished issues that record its branch, which the checkout
+/// `git` or its remote may hold.
 fn step(
+    git: &Git,
     multica: &Multica,
     reads: &Reads<'_>,
     fact: BranchFact,
@@ -330,8 +381,12 @@ fn step(
             )));
         }
     };
+    let branch = fact.branch().to_owned();
     let Some((call, state)) = called(fact) else {
-        return Ok(Step::Unknown);
+        return Ok(Step::Unknown(Box::new(Unknowing {
+            holding: holding(git, issue, &branch)?,
+            issue: issue.clone(),
+        })));
     };
     let change = work::planned_change(multica, reads.catalog(), issue, &call.verb)?;
     Ok(Step::Bring(Box::new(Bringing {
@@ -403,6 +458,25 @@ fn called(fact: BranchFact) -> Option<(Call, &'static str)> {
     })
 }
 
+/// What holds `branch`, which `issue` records: the checkout `git`, as a local or fetched branch, or
+/// else its remote. The remote is asked only while the issue records no absence of the branch, so
+/// a run asks it once for a branch gone, not on every run.
+fn holding(git: &Git, issue: &Issue, branch: &str) -> Result<Holding, GitError> {
+    if git.has_local_branch(branch)? || git.has_fetched_branch(branch)? {
+        return Ok(Holding::Held);
+    }
+    if let Some(absent) = Absent::of(issue) {
+        return Ok(Holding::Neither {
+            since: Some(absent.since),
+        });
+    }
+    Ok(match git.has_remote_branch(branch) {
+        Ok(true) => Holding::Held,
+        Ok(false) => Holding::Neither { since: None },
+        Err(error) => Holding::Unasked(error.to_string()),
+    })
+}
+
 /// What a run last brought `issue` to, if it records it in a form this run reads.
 fn brought_before(issue: &Issue) -> Option<Brought> {
     match issue.metadata.get(BROUGHT_KEY) {
@@ -421,7 +495,7 @@ fn apply(
 ) -> Result<Did, WorkError> {
     let bringing = match step {
         Step::Bring(bringing) => bringing,
-        Step::Unknown => return Ok(Did::Unknown),
+        Step::Unknown(unknowing) => return record_absence(multica, branch, unknowing, now),
         Step::Untracked => return Ok(Did::Untracked),
         Step::Failed(error) => return Ok(Did::Failed(error)),
     };
@@ -448,6 +522,7 @@ fn apply(
         None
     };
     let id = issue.id.clone();
+    let found = issue.metadata.contains_key(ABSENT_KEY);
     let told = match (
         &moved_back,
         before.as_ref().and_then(|before| before.comment.as_deref()),
@@ -478,10 +553,41 @@ fn apply(
         let json = serde_json::to_string(&now_brought).expect("what a run brought is plain data");
         multica.set_metadata(&id, BROUGHT_KEY, &json)?;
     }
+    if found {
+        multica.delete_metadata(&id, ABSENT_KEY)?;
+    }
     Ok(Did::Brought {
         worked: Box::new(worked),
         moved_back,
+        found,
     })
+}
+
+/// Writes what the issue of `branch`, which the repository cannot tell about, records of the branch
+/// being absent, at `now`: that it is, the first time neither the checkout nor the remote holds it,
+/// and no more once one does.
+fn record_absence(
+    multica: &Multica,
+    branch: &str,
+    unknowing: Box<Unknowing>,
+    now: Timestamp,
+) -> Result<Did, WorkError> {
+    let Unknowing { issue, holding } = unknowing.as_ref();
+    match holding {
+        Holding::Held if issue.metadata.contains_key(ABSENT_KEY) => {
+            multica.delete_metadata(&issue.id, ABSENT_KEY)?;
+        }
+        Holding::Neither { since: None } => {
+            let absent = Absent {
+                branch: branch.to_owned(),
+                since: now,
+            };
+            let json = serde_json::to_string(&absent).expect("an absence is plain data");
+            multica.set_metadata(&issue.id, ABSENT_KEY, &json)?;
+        }
+        Holding::Held | Holding::Neither { since: Some(_) } | Holding::Unasked(_) => {}
+    }
+    Ok(Did::Unknown(unknowing))
 }
 
 /// The comment on an issue someone moved to `from` by hand, which a run moves back to `to` because
@@ -591,9 +697,12 @@ impl fmt::Display for Planning<'_> {
                 if !matches!(change, Change::Left { .. }) {
                     f.write_str(".")?;
                 }
+                if issue.metadata.contains_key(ABSENT_KEY) {
+                    f.write_str(" Would withdraw its record that its branch was absent.")?;
+                }
                 Ok(())
             }
-            Step::Unknown => f.write_str("the repository cannot tell; nothing would be written."),
+            Step::Unknown(unknowing) => unknowing.tell(f, false),
             Step::Untracked => f.write_str(
                 "no unfinished issue of this repository records it; nothing would be written.",
             ),
@@ -602,24 +711,65 @@ impl fmt::Display for Planning<'_> {
     }
 }
 
+impl Unknowing {
+    /// What a run does about the issue, as it says once `done`, or as a dry run says it would.
+    fn tell(&self, f: &mut fmt::Formatter<'_>, done: bool) -> fmt::Result {
+        let key = &self.issue.key;
+        let nothing = if done {
+            "nothing was written"
+        } else {
+            "nothing would be written"
+        };
+        match &self.holding {
+            Holding::Held if self.issue.metadata.contains_key(ABSENT_KEY) => write!(
+                f,
+                "the repository cannot tell, and the branch is held again: {} {key}'s record that it was absent.",
+                if done { "withdrew" } else { "would withdraw" }
+            ),
+            Holding::Held => write!(f, "the repository cannot tell; {nothing}."),
+            Holding::Neither { since: Some(since) } => write!(
+                f,
+                "the repository cannot tell, and {key} records that neither this checkout nor the remote has held the branch since {since}; {nothing}."
+            ),
+            Holding::Neither { since: None } => write!(
+                f,
+                "the repository cannot tell, and neither this checkout nor the remote holds the branch: {} so on {key} for a person to decide.",
+                if done { "recorded" } else { "would record" }
+            ),
+            Holding::Unasked(reason) => write!(
+                f,
+                "the repository cannot tell, and this checkout holds no such branch, but the remote could not be asked ({reason}); {nothing}."
+            ),
+        }
+    }
+}
+
 /// The status `step` would bring its issue to.
 fn step_wanted(step: &Step) -> Option<StatusKey> {
     match step {
         Step::Bring(bringing) => bringing.call.verb.wanted(),
-        Step::Unknown | Step::Untracked | Step::Failed(_) => None,
+        Step::Unknown(_) | Step::Untracked | Step::Failed(_) => None,
     }
 }
 
 impl fmt::Display for Did {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Brought { worked, moved_back } => {
+            Self::Brought {
+                worked,
+                moved_back,
+                found,
+            } => {
                 if let Some(from) = moved_back {
                     write!(f, "{} had been moved to `{from}` by hand; ", worked.key)?;
                 }
-                write!(f, "{worked}")
+                write!(f, "{worked}")?;
+                if *found {
+                    f.write_str(" Withdrew its record that its branch was absent.")?;
+                }
+                Ok(())
             }
-            Self::Unknown => f.write_str("the repository cannot tell; nothing was written."),
+            Self::Unknown(unknowing) => unknowing.tell(f, true),
             Self::Untracked => f.write_str(
                 "no unfinished issue of this repository records it; nothing was written.",
             ),
@@ -697,6 +847,7 @@ mod tests {
         board.issue(8, "todo", Some("feature/reset"));
         board.issue(9, "blocked", Some("feature/spike"));
         board.issue(10, "in_review", Some("feature/audit"));
+        git(&board.work, &["branch", "feature/spike"]);
         facts(
             &board,
             &json!([
@@ -756,6 +907,7 @@ mod tests {
         declared(&board);
         board.issue(7, "in_progress", Some(BRANCH));
         board.issue(9, "in_progress", Some("feature/spike"));
+        git(&board.work, &["branch", "feature/spike"]);
         facts(
             &board,
             &json!([
@@ -832,6 +984,96 @@ mod tests {
             ],
             "{said:#?}"
         );
+    }
+
+    #[test]
+    fn a_branch_neither_the_checkout_nor_the_remote_holds_is_recorded_on_its_issue_until_one_does_or_it_is_told_about()
+     {
+        let board = Board::new();
+        declared(&board);
+        board.issue(9, "in_progress", Some("feature/pushed"));
+        board.issue(11, "in_progress", Some("feature/lost"));
+        git(
+            &board.work,
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                "main:refs/heads/feature/pushed",
+            ],
+        );
+        git(
+            &board.work,
+            &["update-ref", "-d", "refs/remotes/origin/feature/pushed"],
+        );
+        let unknown = json!([
+            {"state": "unknown", "branch": "feature/pushed"},
+            {"state": "unknown", "branch": "feature/lost"}
+        ]);
+        facts(&board, &unknown);
+        let absent = || {
+            board
+                .read(11, "meta-coflight.branch_absent")
+                .map(|json| serde_json::from_str::<Absent>(&json).unwrap())
+        };
+        let at = |minutes| {
+            now()
+                .checked_add(SignedDuration::from_mins(minutes))
+                .unwrap()
+        };
+
+        assert_eq!(
+            kept(&board, true, 0).unwrap().to_string(),
+            "Nothing was written (--dry-run):\n\
+             `feature/pushed`: the repository cannot tell; nothing would be written.\n\
+             `feature/lost`: the repository cannot tell, and neither this checkout nor the remote holds the branch: would record so on APP-11 for a person to decide.\n"
+        );
+        assert_eq!(board.writes(), "");
+        kept(&board, false, 0).unwrap();
+        assert_eq!(
+            absent(),
+            Some(Absent {
+                branch: "feature/lost".to_owned(),
+                since: at(0)
+            })
+        );
+        assert_eq!(board.read(9, "meta-coflight.branch_absent"), None);
+
+        let written = board.writes();
+        let said = kept(&board, false, 5).unwrap().to_string();
+        assert!(
+            said.contains(&format!("`feature/lost`: the repository cannot tell, and APP-11 records that neither this checkout nor the remote has held the branch since {}; nothing was written.", at(0))),
+            "{said}"
+        );
+        assert_eq!(board.writes(), written);
+
+        git(&board.work, &["branch", "feature/lost"]);
+        let said = kept(&board, false, 10).unwrap().to_string();
+        assert!(
+            said.contains("`feature/lost`: the repository cannot tell, and the branch is held again: withdrew APP-11's record that it was absent."),
+            "{said}"
+        );
+        assert_eq!(absent(), None);
+
+        git(
+            &board.work,
+            &["branch", "--delete", "--quiet", "feature/lost"],
+        );
+        kept(&board, false, 15).unwrap();
+        assert_eq!(absent().map(|absent| absent.since), Some(at(15)));
+        facts(
+            &board,
+            &json!([
+                {"state": "unknown", "branch": "feature/pushed"},
+                {"state": "working", "branch": "feature/lost"}
+            ]),
+        );
+        let said = kept(&board, false, 20).unwrap().to_string();
+        assert!(
+            said.contains("Withdrew its record that its branch was absent."),
+            "{said}"
+        );
+        assert_eq!(absent(), None);
     }
 
     #[test]

@@ -190,7 +190,9 @@ timeout = "1m"
 - `commit`, when given, is the commit's full hash as git prints it. A revision such as `HEAD` or a
   shortened hash names another commit as the repository moves, so the answer is refused.
 - A branch this checkout does not know, or cannot judge, is `unknown`. A missing branch alone is no reason
-  for `dropped`.
+  for `dropped`. For an `unknown` branch that neither the checkout running `coflight branches` holds, as a
+  local or fetched branch, nor the remote does, its issue records so, and the work in flight lists it for a
+  person to decide; the record goes once either holds the branch or the command answers for it.
 - A landed answer is trusted: the repository, which knows the signals, judges landing.
 - Answer a branch's `state` from one place only. When two checkouts answer differently, the later run
   wins; a checkout that does not know the branch answers `unknown`.

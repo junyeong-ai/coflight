@@ -229,6 +229,21 @@ fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Tim
     );
     table(
         body,
+        "### branch를 찾을 수 없는 이슈",
+        &["이슈", "프로젝트", "담당", "branch", "찾지 못한 때"],
+        &decisions.absent,
+        |entry| {
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+                assignee_cell(entry.tracked),
+                format!("`{}`", cell(&entry.fact.branch)),
+                time(entry.fact.since),
+            ]
+        },
+    );
+    table(
+        body,
         "### 로드맵에서 빠져 사람이 닫을 항목",
         &["이슈", "프로젝트"],
         &decisions.departed,
@@ -1017,6 +1032,42 @@ mod tests {
                 && app.contains("| [APP-4](mention://issue/issue-4) Work 4 | [APP-3](mention://issue/issue-3) Work 3 | `in_progress` |")
                 && !app.contains("`todo`")
                 && rows_in(app) == 4,
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_doc_lists_an_issue_whose_branch_is_gone_while_it_records_that_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let absent =
+            |branch: &str| json!({"branch": branch, "since": "2026-12-03T09:00:00Z"}).to_string();
+        let mut gone = issue(1, Some("p-app"), "in_progress", 2);
+        gone["metadata"] = json!({
+            "coflight.branch": "feature/gone",
+            "coflight.branch_absent": absent("feature/gone"),
+        });
+        let mut moved_on = issue(2, Some("p-app"), "in_progress", 1);
+        moved_on["metadata"] = json!({
+            "coflight.branch": "feature/now",
+            "coflight.branch_absent": absent("feature/before"),
+        });
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [gone, moved_on], "has_more": false}),
+        );
+
+        let work = super::super::gather(&multica, app(&multica)).unwrap();
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = render(&work, &viewer, &TimeZone::UTC);
+
+        assert!(shown.contains("- 사람이 정할 일 1건."), "{shown}");
+        let absent = section(&shown, "### branch를 찾을 수 없는 이슈");
+        assert!(
+            absent.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | 없음 | `feature/gone` | 2026-12-03 09:00 |")
+                && rows_in(absent) == 1,
             "{shown}"
         );
     }
