@@ -85,7 +85,7 @@
           "type": "object"
         },
         {
-          "description": "Stopped following a notice that is gone, or is on an issue no longer compared.",
+          "description": "Stopped following a notice that is gone, or is on an issue no longer compared, or, withdrawn,\nto keep the snapshot within its limit.",
           "properties": {
             "act": {
               "const": "forgot",

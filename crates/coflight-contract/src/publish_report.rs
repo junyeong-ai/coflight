@@ -238,7 +238,8 @@ pub enum NoticeAct {
         /// The scopes it had never told, empty when there are none.
         scopes: Vec<String>,
     },
-    /// Stopped following a notice that is gone, or is on an issue no longer compared.
+    /// Stopped following a notice that is gone, or is on an issue no longer compared, or, withdrawn,
+    /// to keep the snapshot within its limit.
     Forgot,
     /// Stopped following the notice on an issue no longer compared, and answered that issue's
     /// live notice on this one that it holds no more.

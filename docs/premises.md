@@ -93,6 +93,7 @@ Not checked:
 | What an edit records | source v0.14.1, dev v0.14.1 | code, run | Changing the text or attachments, or resolving or reopening a thread, raises `revision` and changes `updated_at`; a reaction raises only `revision`. No edit history, timeline entry or notification is left |
 | Resolving a thread | source v0.14.1, dev v0.14.1 | code, run | Any member who can see the issue can `multica issue comment resolve <comment>` (`ResolveComment`). A thread has only one resolved comment, so resolving another reopens the first. Resolving wakes no agent; the web folds a resolved thread; the timeline and the comment list give `resolved_at` |
 | Reopening a thread | dev v0.14.1 | run | The author of a resolved comment can `multica issue comment unresolve <comment>`, which clears `resolved_at` and raises `revision`. An edit naming a revision older than the comment's is refused as a conflict. Neither an edit, a resolve nor a reopen leaves a timeline entry. Whether a member who did not write the comment can reopen it is not checked |
+| Replying in a resolved thread | dev v0.14.1 | run | A reply under a comment whose thread is resolved reopens the thread and raises the root comment's `revision`. A reply in an open thread leaves the root's `revision` as it is |
 
 ### Inbox and notifications
 

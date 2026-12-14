@@ -643,17 +643,19 @@ fn write(
 ) -> Result<(Written, Notices), PublishError> {
     let others = reads.beside(issue)?;
     let mut stored = earlier.cloned();
+    let mut forgotten = Notices::default();
     let intended = scope_notice::intend(issue, &mut snapshot, &others);
     if intended {
-        let json = snapshot.written()?;
+        let json = scope_notice::fitted(&mut snapshot, &mut forgotten)?;
         reads
             .multica
             .set_metadata(&issue.id, snapshot::KEY, &json)?;
         stored = Some(snapshot.clone());
     }
-    let notices =
+    let mut notices =
         scope_notice::compare(reads.multica, issue, &mut snapshot, &others, &reads.ran_in);
-    let json = snapshot.written()?;
+    let json = scope_notice::fitted(&mut snapshot, &mut notices)?;
+    notices.done.splice(0..0, forgotten.done);
     if let Some(stored) = stored
         && snapshot.says_the_same(&stored)
     {
