@@ -2,7 +2,9 @@
 //! review, waits on other issues, is noted, lands or is dropped. Each finds the issue the branch
 //! records, keeps it in the status the verb asks for ([`issue_status::keep`]), and leaves at most one comment for the people following it, so a
 //! repository that commits with its own tooling keeps its board without code of its own. A call
-//! writes only what is not there yet: called again with the same values, it writes nothing.
+//! writes only what is not there yet: called again with the same values while the issue stays where
+//! an earlier call left it, it writes nothing; after the issue has been in another status, it says
+//! where the work stands again.
 
 use std::fmt::{self, Write as _};
 use std::fs;
@@ -11,8 +13,9 @@ use std::path::PathBuf;
 
 use coflight_contract::{CommitSha, LeftReason, WorkOutcome, WorkSkip, WorkedIssue};
 use coflight_multica::{
-    Issue, IssueId, IssueKey, IssueUpdate, Multica, MulticaError, Named, NewAssignee, NewIssue,
-    OnMerge, Project, ProjectId, RunStart, StatusCatalog, StatusCategory, StatusKey, UserId,
+    ActivityId, Issue, IssueId, IssueKey, IssueUpdate, Multica, MulticaError, Named, NewAssignee,
+    NewIssue, OnMerge, Project, ProjectId, RunStart, StatusCatalog, StatusCategory, StatusChange,
+    StatusKey, TimelineEntry, UserId,
 };
 
 use crate::agent_cli::RanIn;
@@ -197,8 +200,8 @@ pub(crate) struct Worked {
     /// the roadmap no longer plans the item and the call ended the last of its sub-issues.
     pub(crate) closed_item: Option<(IssueKey, StatusKey)>,
     /// The idempotency key of the call's comment, which the issue holds, left by the call or by an
-    /// earlier one with the same values, since Multica keeps one comment for one key; `None` when
-    /// the call had nothing to say.
+    /// earlier one with the same values, since Multica keeps one comment for one key, or that the
+    /// caller's own comment stands for ([`Told::TheMove`]); `None` when the call had nothing to say.
     pub(crate) comment: Option<String>,
 }
 
@@ -358,20 +361,31 @@ pub(crate) fn run(
             OnBranch::Nothing => return Ok(Outcome::Skipped(Skip::NoIssue { branch })),
         },
     };
-    brought(multica, &mut reads, call, started, &branch, None)
+    brought(multica, &mut reads, call, started, &branch, &Told::Nothing)
         .map(|worked| Outcome::Worked(Box::new(worked)))
 }
 
+/// What the caller of [`on_issue`] has told the people following the issue already.
+pub(crate) enum Told<'a> {
+    /// Nothing.
+    Nothing,
+    /// The comment the issue was last brought with, by its key: while nothing moves, it is not
+    /// asked for again.
+    LastBrought(&'a str),
+    /// The move the call makes, in a comment of the caller's own that stands for the call's: the
+    /// call leaves none, and gives the key its own would have had.
+    TheMove,
+}
+
 /// Brings `issue`, which records `branch`, to what `call` asks, as the verb on a checkout of the
-/// branch would, without one. `said_before` is the key of the comment the issue was last brought
-/// with, if the caller kept it: while nothing moves, the same comment is not asked for again.
+/// branch would, without one, saying no more than the caller has not `told`.
 pub(crate) fn on_issue(
     multica: &Multica,
     reads: &mut Reads<'_>,
     call: &Call,
     issue: Issue,
     branch: &str,
-    said_before: Option<&str>,
+    told: &Told<'_>,
 ) -> Result<Worked, WorkError> {
     brought(
         multica,
@@ -379,7 +393,7 @@ pub(crate) fn on_issue(
         call,
         Started::recording(issue),
         branch,
-        said_before,
+        told,
     )
 }
 
@@ -397,14 +411,14 @@ pub(crate) fn planned_change(
 }
 
 /// Brings the issue `start` came to on `branch` to what `call` asks, leaving the call's comment
-/// unless it is `said_before` and nothing moves.
+/// unless the caller has `told` it.
 fn brought(
     multica: &Multica,
     reads: &mut Reads<'_>,
     call: &Call,
     started: Started,
     branch: &str,
-    said_before: Option<&str>,
+    told: &Told<'_>,
 ) -> Result<Worked, WorkError> {
     let Started {
         issue,
@@ -449,8 +463,20 @@ fn brought(
     // The comment goes before the move, so a call retried after either failed finds the status
     // where it was and leaves the comment once, under the same key.
     let comment = if matches!(change, Change::Created | Change::Moved { .. }) || said.has_values() {
-        let key = said.key(&issue, &status);
-        if change != Change::Unchanged || said_before != Some(key.as_str()) {
+        let after = match &change {
+            Change::Created => None,
+            Change::Moved { .. } => preceding_change(&multica.timeline(&issue.id)?, None),
+            Change::Unchanged | Change::Left { .. } => {
+                preceding_change(&multica.timeline(&issue.id)?, Some(&issue.status))
+            }
+        };
+        let key = said.key(&issue, &status, after.as_ref());
+        let told_already = match told {
+            Told::Nothing => false,
+            Told::LastBrought(before) => change == Change::Unchanged && *before == key,
+            Told::TheMove => true,
+        };
+        if !told_already {
             multica.comment_once(&issue.id, None, &said.to_string(), &key)?;
         }
         Some(key)
@@ -1071,6 +1097,30 @@ fn status_change(
     )
 }
 
+/// The status change of `timeline` a call's comment follows: the last one, for a call that moves
+/// the issue, or, for one that leaves it in `staying_in`, the last one before the change that
+/// brought it there; `None` before the first. A call repeated while the issue stays where an
+/// earlier one left it finds the change that one found, and so leaves no second comment; one made
+/// after the issue has been in another status finds a later change, and says so again, so the
+/// issue's last word is never a status it has left.
+fn preceding_change(
+    timeline: &[TimelineEntry],
+    staying_in: Option<&StatusKey>,
+) -> Option<ActivityId> {
+    let changes: Vec<&StatusChange> = timeline
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::StatusChanged(change) => Some(change),
+            TimelineEntry::Comment(_) => None,
+        })
+        .collect();
+    let before = match staying_in {
+        None => changes.len(),
+        Some(status) => changes.iter().rposition(|change| change.to == *status)?,
+    };
+    before.checked_sub(1).map(|last| changes[last].id.clone())
+}
+
 /// The comment a call leaves: what the verb says of the work, then the values it was given and
 /// where it ran.
 struct Said<'a> {
@@ -1098,16 +1148,18 @@ impl Said<'_> {
             }
     }
 
-    /// The idempotency key of the comment on `issue`, left in `status`: the same call with the
-    /// same values leaves it once, wherever it runs, so where it ran is not part of it.
-    fn key(&self, issue: &Issue, status: &StatusKey) -> String {
+    /// The idempotency key of the comment on `issue`, left in `status` after the status change
+    /// `after` ([`preceding_change`]): the same call with the same values leaves it once while the
+    /// issue stays where it left it, wherever it runs, so where it ran is not part of it.
+    fn key(&self, issue: &Issue, status: &StatusKey, after: Option<&ActivityId>) -> String {
         let call = self.call;
         let mut material = format!(
-            "{}\n{}\n{status}\n{}\n{}\n",
+            "{}\n{}\n{status}\n{}\n{}\n{}\n",
             issue.id.as_ref(),
             call.verb.name(),
             call.message.as_deref().unwrap_or_default(),
             call.commit.as_ref().map_or("", AsRef::as_ref),
+            after.map_or("", AsRef::as_ref),
         );
         match &call.verb {
             Verb::Review {
@@ -2620,7 +2672,7 @@ esac
     }
 
     #[test]
-    fn a_wait_adds_its_blocker_once_and_a_return_with_nothing_new_moves_without_a_second_comment() {
+    fn a_wait_adds_its_blocker_once_and_a_return_to_the_work_says_so_again_once() {
         let board = Board::new();
         board.issue(7, "todo", Some(BRANCH));
         board.worked(&start(Start::default()));
@@ -2642,7 +2694,9 @@ esac
             (noted.change, noted.status),
             (Change::Unchanged, status("blocked"))
         );
-        // The status moves, and the comment is the first start's, which the issue holds already.
+        // A return refused before it moved leaves its comment once, when it is called again.
+        fs::write(board.root.path().join("refuse-status"), "").unwrap();
+        assert!(board.run(&start(Start::default())).is_err());
         let resumed = board.worked(&start(Start::default()));
         assert_eq!(
             (resumed.change, resumed.comment.is_some()),
@@ -2653,6 +2707,8 @@ esac
                 true
             )
         );
+        let again = board.worked(&start(Start::default()));
+        assert_eq!(again.change, Change::Unchanged);
 
         let comments = board.comments(7);
         assert_eq!(
@@ -2661,6 +2717,7 @@ esac
                 started_on_branch().as_str(),
                 "기다립니다: 결제 API 계약이 확정되기를",
                 "결제 팀과 범위를 다시 맞췄습니다.",
+                started_on_branch().as_str(),
             ],
             "{comments:#?}"
         );

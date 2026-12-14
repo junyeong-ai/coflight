@@ -31,7 +31,7 @@ use crate::output;
 use crate::publish::{PublishError, Reads};
 use crate::sha256;
 use crate::timeout::Failed;
-use crate::work::{self, Call, Change, Start, Verb, WorkError};
+use crate::work::{self, Call, Change, Start, Told, Verb, WorkError};
 use coflight_contract::CommitSha;
 
 /// The metadata key an issue records under what a run last brought it to.
@@ -448,14 +448,15 @@ fn apply(
         None
     };
     let id = issue.id.clone();
-    let worked = work::on_issue(
-        multica,
-        reads,
-        &call,
-        issue,
-        branch,
+    let told = match (
+        &moved_back,
         before.as_ref().and_then(|before| before.comment.as_deref()),
-    )?;
+    ) {
+        (Some(_), _) => Told::TheMove,
+        (None, Some(key)) => Told::LastBrought(key),
+        (None, None) => Told::Nothing,
+    };
+    let worked = work::on_issue(multica, reads, &call, issue, branch, &told)?;
     // A call with nothing to say leaves no comment, and the one left for this state before stays the
     // last one left.
     let comment = worked.comment.clone().or_else(|| {
@@ -798,6 +799,39 @@ mod tests {
         .unwrap();
         kept(&board, false, 15).unwrap();
         assert_eq!(comments(&board, 7).len(), 3);
+    }
+
+    #[test]
+    fn work_that_waited_and_goes_on_says_so_again_so_its_issue_s_last_word_is_where_it_is() {
+        let board = Board::new();
+        declared(&board);
+        board.issue(7, "todo", Some(BRANCH));
+        let working = json!([{"state": "working", "branch": BRANCH}]);
+        facts(&board, &working);
+        kept(&board, false, 0).unwrap();
+        facts(
+            &board,
+            &json!([{"state": "waiting", "branch": BRANCH, "message": "운영자의 결정을"}]),
+        );
+        kept(&board, false, 5).unwrap();
+        kept(&board, false, 10).unwrap();
+        facts(&board, &working);
+        kept(&board, false, 15).unwrap();
+        kept(&board, false, 20).unwrap();
+
+        assert_eq!(board.read(7, "status").as_deref(), Some("in_progress"));
+        let said = comments(&board, 7);
+        assert_eq!(
+            said.iter()
+                .map(|comment| comment.lines().next().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "`feature/sign-in`에서 작업을 진행합니다.",
+                "기다립니다: 운영자의 결정을",
+                "`feature/sign-in`에서 작업을 진행합니다."
+            ],
+            "{said:#?}"
+        );
     }
 
     #[test]

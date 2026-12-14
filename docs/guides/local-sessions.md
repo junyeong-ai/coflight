@@ -79,8 +79,9 @@ The repository's tooling calls a work verb from the branch's worktree each time 
 review, waits, lands or is dropped.
 
 - Each call leaves at most one comment on the issue.
-- Called again with the same values, a verb writes nothing, so the tooling may call whichever verb fits
-  now on every pass.
+- Called again with the same values while the issue stays where it left it, a verb writes nothing, so the
+  tooling may call whichever verb fits now on every pass. Once the issue has been in another status, the
+  verb says again where the work stands, so the issue's last comment never names a status it has left.
 - Options: `coflight work <verb> --help`. What to write for people on the board:
   [Write issues for people outside the session](#write-issues-for-people-outside-the-session).
 
@@ -420,8 +421,8 @@ whole output.
 - With `--branch <branch>`, it writes only while the checkout is on that branch. On another branch it ends
   `skipped` with `other_branch` (`expected`, `current`), on a detached HEAD with `detached`, and writes
   nothing.
-- A `work` verb called again with the same values writes nothing new, so tooling may call the verb that
-  fits now on every pass.
+- A `work` verb called again with the same values while the issue stays where it left it writes nothing
+  new, so tooling may call the verb that fits now on every pass.
 - `coflight work start` creates an issue only when given `--parent <item>` or `--no-parent`; with
   neither, it writes nothing and fails. Linking an issue with `--issue`, or calling again on a branch an
   issue records, needs neither; finishing a start that stopped before it recorded the branch is refused
