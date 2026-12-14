@@ -1374,7 +1374,9 @@ impl Multica {
         parse_doc(&stdout).map_err(|error| error.into_multica(&args))
     }
 
-    /// Creates a doc titled `title` holding `content`.
+    /// Creates a doc titled `title` holding `content`, which every member of the workspace reads:
+    /// without `--visibility`, a doc created in a run that a private chat or doc started is
+    /// private.
     ///
     /// # Errors
     ///
@@ -1385,6 +1387,8 @@ impl Multica {
             "create",
             "--title",
             title,
+            "--visibility",
+            "workspace",
             "--content-stdin",
             "--output",
             "json",

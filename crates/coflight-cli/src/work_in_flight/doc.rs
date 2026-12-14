@@ -771,6 +771,11 @@ mod tests {
 
         let created = write(&multica, app(&multica), &Target::New, &zone).unwrap();
         assert_eq!(created, Written::Created(DocId::from("doc-1")));
+        let created_with = fs::read_to_string(root.join("create-args")).unwrap();
+        assert!(
+            created_with.contains("--visibility\nworkspace\n"),
+            "{created_with}"
+        );
         let content = fs::read_to_string(root.join("doc.md")).unwrap();
         assert!(
             content.starts_with("# 진행 중인 작업\n\n- 모은 때: 2026-")

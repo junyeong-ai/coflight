@@ -710,7 +710,8 @@ pub(crate) mod tests {
     /// A `multica` that answers from the JSON files beside it and logs each call's first two words
     /// to `calls`: `issues.json` for every issue list, `timeline-<id>.json` and `runs-<id>.json`
     /// for an issue's timeline and runs, `projects.json` for the project list, `doc.json` for a doc. It keeps a doc it is
-    /// given in `doc.md`, and the arguments of a doc update in `update-args`.
+    /// given in `doc.md`, and the arguments of a doc create and update in `create-args` and
+    /// `update-args`.
     const FAKE_MULTICA: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$1 $2" >> "$here/calls"
@@ -724,7 +725,7 @@ case "$1 $2" in
   "agent list") printf '%s' '[{"id": "agent-1", "name": "Reviewer"}]' ;;
   "squad list") printf '[]' ;;
   "user profile") printf '%s' '{"id": "kim", "name": "Kim"}' ;;
-  "doc create") cat > "$here/doc.md"; printf '%s' '{"id": "doc-1", "title": "진행 중인 작업", "revision": 1, "content": ""}' ;;
+  "doc create") printf '%s\n' "$@" > "$here/create-args"; cat > "$here/doc.md"; printf '%s' '{"id": "doc-1", "title": "진행 중인 작업", "revision": 1, "content": ""}' ;;
   "doc get") cat "$here/doc.json" ;;
   "doc update") printf '%s\n' "$@" > "$here/update-args"; cat > "$here/doc.md" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
