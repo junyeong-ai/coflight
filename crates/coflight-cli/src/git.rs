@@ -1,5 +1,6 @@
 //! Every git call Coflight makes, each within a time limit.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
@@ -312,6 +313,18 @@ impl Git {
             Some(2) => Ok(false),
             _ => Err(failed(&args, &output)),
         }
+    }
+
+    /// The branches the remote has now, asking the remote rather than the last fetch.
+    pub(crate) fn remote_branches(&self) -> Result<BTreeSet<String>, GitError> {
+        let args = ["ls-remote", "--heads", REMOTE];
+        let output = self.success(&args)?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter_map(|(_, reference)| reference.strip_prefix("refs/heads/"))
+            .map(ToOwned::to_owned)
+            .collect())
     }
 
     /// Whether the last fetch saw `branch` on the remote.

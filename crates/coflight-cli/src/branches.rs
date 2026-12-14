@@ -2,13 +2,15 @@
 //! as the command the repository's contract declares reads it from git, by the work verbs' rules,
 //! without a checkout of the branch. The repository says what is true; the run keeps the board to
 //! it, writes only what changed, and says so on the issue when it moves back a status someone moved
-//! by hand. A branch the repository cannot tell about is left as it is, unless neither the checkout
-//! nor the remote holds it: then its issue records so, for a person to decide whether the work goes
-//! on elsewhere or is over, and the record goes once the branch is held or told about again. A
+//! by hand. A branch the repository cannot tell about is left as it is, unless it told about it
+//! before and neither the checkout nor the remote holds it now: then its issue records so, for a
+//! person to decide whether the work goes on elsewhere or is over, and the record goes once the
+//! branch is held or told about again. A
 //! branch it says landed is taken as landed, as the roadmap's done is: asking whether the base
 //! branch holds it would refuse a repository that lands through another branch.
 
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -163,6 +165,9 @@ pub(crate) struct Unknowing {
 enum Holding {
     /// The checkout or the remote: the work may go on there, and nothing is for a person yet.
     Held,
+    /// Not known: the repository never told where the work on it stood, so it may be in a checkout
+    /// that does not answer for the repository, before its first push.
+    NeverTold,
     /// Neither; `since` is when a run first found so, if the issue records it.
     Neither { since: Option<Timestamp> },
     /// Not the checkout, and the remote could not be asked, for the reason given.
@@ -254,6 +259,7 @@ pub(crate) fn run(
     if !unanswered.is_empty() {
         return Err(BranchesError::Unanswered(unanswered));
     }
+    let remote = RemoteBranches::new(git);
     let steps: Vec<(String, Step)> = facts
         .branches
         .into_iter()
@@ -261,6 +267,7 @@ pub(crate) fn run(
             let branch = fact.branch().to_owned();
             let step = step(
                 git,
+                &remote,
                 multica,
                 &reads,
                 fact,
@@ -362,9 +369,10 @@ fn listed<'a>(
 }
 
 /// What `fact` asks of `issues`, the unfinished issues that record its branch, which the checkout
-/// `git` or its remote may hold.
+/// `git` or its `remote` may hold.
 fn step(
     git: &Git,
+    remote: &RemoteBranches<'_>,
     multica: &Multica,
     reads: &Reads<'_>,
     fact: BranchFact,
@@ -384,7 +392,7 @@ fn step(
     let branch = fact.branch().to_owned();
     let Some((call, state)) = called(fact) else {
         return Ok(Step::Unknown(Box::new(Unknowing {
-            holding: holding(git, issue, &branch)?,
+            holding: holding(git, remote, issue, &branch)?,
             issue: issue.clone(),
         })));
     };
@@ -459,22 +467,51 @@ fn called(fact: BranchFact) -> Option<(Call, &'static str)> {
 }
 
 /// What holds `branch`, which `issue` records: the checkout `git`, as a local or fetched branch, or
-/// else its remote. The remote is asked only while the issue records no absence of the branch, so
-/// a run asks it once for a branch gone, not on every run.
-fn holding(git: &Git, issue: &Issue, branch: &str) -> Result<Holding, GitError> {
+/// else its remote, whose branches `remote` asks for once a run. A branch the repository never told
+/// about is not judged: its work may be in another checkout before its first push.
+fn holding(
+    git: &Git,
+    remote: &RemoteBranches<'_>,
+    issue: &Issue,
+    branch: &str,
+) -> Result<Holding, GitError> {
     if git.has_local_branch(branch)? || git.has_fetched_branch(branch)? {
         return Ok(Holding::Held);
     }
-    if let Some(absent) = Absent::of(issue) {
-        return Ok(Holding::Neither {
-            since: Some(absent.since),
-        });
+    if brought_before(issue).is_none() {
+        return Ok(Holding::NeverTold);
     }
-    Ok(match git.has_remote_branch(branch) {
-        Ok(true) => Holding::Held,
-        Ok(false) => Holding::Neither { since: None },
-        Err(error) => Holding::Unasked(error.to_string()),
+    Ok(match remote.get() {
+        Ok(branches) if branches.contains(branch) => Holding::Held,
+        Ok(_) => Holding::Neither {
+            since: Absent::of(issue).map(|absent| absent.since),
+        },
+        Err(error) => Holding::Unasked(error.clone()),
     })
+}
+
+/// The branches the remote of the checkout has, asked once a run, when a branch needs them, or why
+/// they could not be.
+struct RemoteBranches<'a> {
+    git: &'a Git,
+    asked: OnceCell<Result<BTreeSet<String>, String>>,
+}
+
+impl<'a> RemoteBranches<'a> {
+    fn new(git: &'a Git) -> Self {
+        Self {
+            git,
+            asked: OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> &Result<BTreeSet<String>, String> {
+        self.asked.get_or_init(|| {
+            self.git
+                .remote_branches()
+                .map_err(|error| error.to_string())
+        })
+    }
 }
 
 /// What a run last brought `issue` to, if it records it in a form this run reads.
@@ -574,7 +611,7 @@ fn record_absence(
 ) -> Result<Did, WorkError> {
     let Unknowing { issue, holding } = unknowing.as_ref();
     match holding {
-        Holding::Held if issue.metadata.contains_key(ABSENT_KEY) => {
+        Holding::Held | Holding::NeverTold if issue.metadata.contains_key(ABSENT_KEY) => {
             multica.delete_metadata(&issue.id, ABSENT_KEY)?;
         }
         Holding::Neither { since: None } => {
@@ -585,7 +622,10 @@ fn record_absence(
             let json = serde_json::to_string(&absent).expect("an absence is plain data");
             multica.set_metadata(&issue.id, ABSENT_KEY, &json)?;
         }
-        Holding::Held | Holding::Neither { since: Some(_) } | Holding::Unasked(_) => {}
+        Holding::Held
+        | Holding::NeverTold
+        | Holding::Neither { since: Some(_) }
+        | Holding::Unasked(_) => {}
     }
     Ok(Did::Unknown(unknowing))
 }
@@ -721,12 +761,16 @@ impl Unknowing {
             "nothing would be written"
         };
         match &self.holding {
-            Holding::Held if self.issue.metadata.contains_key(ABSENT_KEY) => write!(
-                f,
-                "the repository cannot tell, and the branch is held again: {} {key}'s record that it was absent.",
-                if done { "withdrew" } else { "would withdraw" }
-            ),
-            Holding::Held => write!(f, "the repository cannot tell; {nothing}."),
+            Holding::Held | Holding::NeverTold if self.issue.metadata.contains_key(ABSENT_KEY) => {
+                write!(
+                    f,
+                    "the repository cannot tell, and the branch is held again: {} {key}'s record that it was absent.",
+                    if done { "withdrew" } else { "would withdraw" }
+                )
+            }
+            Holding::Held | Holding::NeverTold => {
+                write!(f, "the repository cannot tell; {nothing}.")
+            }
             Holding::Neither { since: Some(since) } => write!(
                 f,
                 "the repository cannot tell, and {key} records that neither this checkout nor the remote has held the branch since {since}; {nothing}."
@@ -986,31 +1030,35 @@ mod tests {
         );
     }
 
+    /// Puts `branch` on the remote of `board`'s checkout, at its `main`, without fetching it there.
+    fn pushed_only(board: &Board, branch: &str) {
+        let to = format!("main:refs/heads/{branch}");
+        git(&board.work, &["push", "--quiet", "origin", to.as_str()]);
+        let fetched = format!("refs/remotes/origin/{branch}");
+        git(&board.work, &["update-ref", "-d", fetched.as_str()]);
+    }
+
     #[test]
-    fn a_branch_neither_the_checkout_nor_the_remote_holds_is_recorded_on_its_issue_until_one_does_or_it_is_told_about()
+    fn a_branch_told_about_that_neither_the_checkout_nor_the_remote_holds_is_recorded_until_one_does()
      {
         let board = Board::new();
         declared(&board);
         board.issue(9, "in_progress", Some("feature/pushed"));
         board.issue(11, "in_progress", Some("feature/lost"));
-        git(
-            &board.work,
-            &[
-                "push",
-                "--quiet",
-                "origin",
-                "main:refs/heads/feature/pushed",
-            ],
-        );
-        git(
-            &board.work,
-            &["update-ref", "-d", "refs/remotes/origin/feature/pushed"],
-        );
-        let unknown = json!([
-            {"state": "unknown", "branch": "feature/pushed"},
-            {"state": "unknown", "branch": "feature/lost"}
+        board.issue(12, "in_progress", Some("feature/fresh"));
+        let told = r#"{"state": "working", "comment": null, "at": "2026-12-06T09:00:00Z"}"#;
+        for number in [9, 11] {
+            let path = format!("issues/issue-{number}/meta-coflight.branch_state");
+            fs::write(board.root.path().join(path), told).unwrap();
+        }
+        pushed_only(&board, "feature/pushed");
+        let unknown = |branch: &str| json!({"state": "unknown", "branch": branch});
+        let all_unknown = json!([
+            unknown("feature/pushed"),
+            unknown("feature/lost"),
+            unknown("feature/fresh")
         ]);
-        facts(&board, &unknown);
+        facts(&board, &all_unknown);
         let absent = || {
             board
                 .read(11, "meta-coflight.branch_absent")
@@ -1026,28 +1074,30 @@ mod tests {
             kept(&board, true, 0).unwrap().to_string(),
             "Nothing was written (--dry-run):\n\
              `feature/pushed`: the repository cannot tell; nothing would be written.\n\
-             `feature/lost`: the repository cannot tell, and neither this checkout nor the remote holds the branch: would record so on APP-11 for a person to decide.\n"
+             `feature/lost`: the repository cannot tell, and neither this checkout nor the remote holds the branch: would record so on APP-11 for a person to decide.\n\
+             `feature/fresh`: the repository cannot tell; nothing would be written.\n"
         );
         assert_eq!(board.writes(), "");
         kept(&board, false, 0).unwrap();
-        assert_eq!(
-            absent(),
-            Some(Absent {
-                branch: "feature/lost".to_owned(),
-                since: at(0)
-            })
-        );
-        assert_eq!(board.read(9, "meta-coflight.branch_absent"), None);
+        let since = at(0);
+        let lost = Absent {
+            branch: "feature/lost".to_owned(),
+            since,
+        };
+        assert_eq!(absent(), Some(lost));
+        for number in [9, 12] {
+            assert_eq!(board.read(number, "meta-coflight.branch_absent"), None);
+        }
 
         let written = board.writes();
         let said = kept(&board, false, 5).unwrap().to_string();
         assert!(
-            said.contains(&format!("`feature/lost`: the repository cannot tell, and APP-11 records that neither this checkout nor the remote has held the branch since {}; nothing was written.", at(0))),
+            said.contains(&format!("`feature/lost`: the repository cannot tell, and APP-11 records that neither this checkout nor the remote has held the branch since {since}; nothing was written.")),
             "{said}"
         );
         assert_eq!(board.writes(), written);
 
-        git(&board.work, &["branch", "feature/lost"]);
+        pushed_only(&board, "feature/lost");
         let said = kept(&board, false, 10).unwrap().to_string();
         assert!(
             said.contains("`feature/lost`: the repository cannot tell, and the branch is held again: withdrew APP-11's record that it was absent."),
@@ -1057,16 +1107,13 @@ mod tests {
 
         git(
             &board.work,
-            &["branch", "--delete", "--quiet", "feature/lost"],
+            &["push", "--quiet", "origin", "--delete", "feature/lost"],
         );
         kept(&board, false, 15).unwrap();
         assert_eq!(absent().map(|absent| absent.since), Some(at(15)));
         facts(
             &board,
-            &json!([
-                {"state": "unknown", "branch": "feature/pushed"},
-                {"state": "working", "branch": "feature/lost"}
-            ]),
+            &json!([unknown("feature/pushed"), {"state": "working", "branch": "feature/lost"}, unknown("feature/fresh")]),
         );
         let said = kept(&board, false, 20).unwrap().to_string();
         assert!(
