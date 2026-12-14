@@ -511,41 +511,40 @@ impl WorkInFlight {
     /// The area named `name`, holding `items`, item issues its roadmap plans.
     fn area<'a>(&'a self, name: Option<&'a str>, mut items: Vec<&'a Tracked>) -> Area<'a> {
         items.sort_by_key(|tracked| (roadmap::order_of(&tracked.issue), tracked.issue.number));
-        let started = |waiting: bool| -> Vec<StartedItem<'a>> {
-            items
-                .iter()
-                .copied()
-                .filter(|tracked| {
-                    tracked.under_way && (tracked.issue.status == StatusKey::blocked()) == waiting
-                })
-                .map(|tracked| StartedItem {
-                    tracked,
-                    unfinished_sub_issues: self
-                        .issues()
-                        .filter(|(_, other)| other.issue.parent.as_ref() == Some(&tracked.issue.id))
-                        .count(),
-                })
-                .collect()
-        };
-        let not_started: Vec<&Tracked> = items
-            .iter()
-            .copied()
-            .filter(|tracked| !tracked.under_way)
-            .collect();
-        Area {
+        let mut area = Area {
             name,
-            under_way: started(false),
-            waiting: started(true),
-            not_started: not_started.len(),
-            next: not_started
-                .iter()
-                .copied()
-                .filter_map(|tracked| {
-                    roadmap::order_of(&tracked.issue).map(|place| (place, tracked))
-                })
-                .min_by_key(|(place, tracked)| (*place, tracked.issue.number))
-                .map(|(_, tracked)| tracked),
+            under_way: Vec::new(),
+            none_under_way: Vec::new(),
+            waiting: Vec::new(),
+            not_started: 0,
+            next: None,
+        };
+        // By place, then by number, an item with no place first: the first not started with a
+        // place is the next.
+        for tracked in items {
+            if !tracked.under_way {
+                area.not_started += 1;
+                if area.next.is_none() && roadmap::order_of(&tracked.issue).is_some() {
+                    area.next = Some(tracked);
+                }
+                continue;
+            }
+            let started = StartedItem {
+                tracked,
+                unfinished_sub_issues: self
+                    .issues()
+                    .filter(|(_, other)| other.issue.parent.as_ref() == Some(&tracked.issue.id))
+                    .count(),
+            };
+            if tracked.issue.status == StatusKey::blocked() {
+                area.waiting.push(started);
+            } else if self.no_sub_issue_under_way(tracked) {
+                area.none_under_way.push(started);
+            } else {
+                area.under_way.push(started);
+            }
         }
+        area
     }
 
     /// Whether `issue` sits under no item issue: no issue above it is one, and the topmost has no
@@ -619,9 +618,13 @@ pub(crate) struct RoadmapByArea<'a> {
 pub(crate) struct Area<'a> {
     /// The area's name, or `None` for the items that record none.
     pub(crate) name: Option<&'a str>,
-    /// The items whose work is under way, as [`Tracked::under_way`] says, other than those waiting.
-    /// Each list is by place, then by number.
+    /// The items whose work is under way, as [`Tracked::under_way`] says, other than those waiting
+    /// and those under which nothing is. Each list is by place, then by number.
     pub(crate) under_way: Vec<StartedItem<'a>>,
+    /// The items started and not waiting under which no work is under way
+    /// ([`WorkInFlight::no_sub_issue_under_way`]), such as one whose last sub-issue landed while the
+    /// roadmap still plans it: counted apart, so an area's work under way counts only work moving.
+    pub(crate) none_under_way: Vec<StartedItem<'a>>,
     /// The items in `blocked`.
     pub(crate) waiting: Vec<StartedItem<'a>>,
     /// How many items have not started.
@@ -772,6 +775,7 @@ esac
         elsewhere["project_id"] = Value::Null;
         json!({"issues": [
             item(1, "in_progress", Some("Accounts"), Some(1)),
+            item(16, "in_progress", Some("Accounts"), Some(4)),
             item(3, "backlog", Some("Accounts"), Some(3)),
             item(2, "todo", Some("Accounts"), Some(2)),
             waiting,
@@ -924,6 +928,7 @@ esac
                 (
                     area.name,
                     started(&area.under_way),
+                    started(&area.none_under_way),
                     started(&area.waiting),
                     area.not_started,
                     area.next.map(|next| next.issue.key.as_ref()),
@@ -936,6 +941,7 @@ esac
                 (
                     Some("Accounts"),
                     vec![("APP-1", 2)],
+                    vec![("APP-16", 0)],
                     vec![],
                     2,
                     Some("APP-2")
@@ -943,11 +949,12 @@ esac
                 (
                     Some("Billing"),
                     vec![],
+                    vec![],
                     vec![("APP-4", 0)],
                     1,
                     Some("APP-6")
                 ),
-                (None, vec![], vec![], 1, None),
+                (None, vec![], vec![], vec![], 1, None),
             ]
         );
         assert_eq!(roadmap.outside_items, 2);

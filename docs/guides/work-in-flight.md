@@ -39,10 +39,13 @@ It sums up the unfinished item issues, by the area each records, those with none
 item the roadmap dropped, or stopped listing without saying it was done, is not counted; one it says was
 done counts until its issue is closed.
 
-- Per area, how many are under way, waiting (`blocked`) and not started, and, when the roadmap is
-  ordered, the next item (`다음 항목`): the one not started with the lowest place in its area.
-- The items under way or waiting, with how many of their sub-issues are unfinished. Items not started
-  are only counted; the board lists them.
+- Per area, how many are under way, started with no sub-issue under way (`진행 중인 하위 이슈 없음`),
+  waiting (`blocked`) and not started, and, when the roadmap is ordered, the next item (`다음 항목`):
+  the one not started with the lowest place in its area. An item started with no sub-issue under way
+  and no branch of its own has no work moving under it, such as one whose landed work waits for the
+  roadmap to say it is done, so it is not counted as under way.
+- The items started, with how many of their sub-issues are unfinished. Items not started are only
+  counted; the board lists them.
 - How many issues that record a branch sit under no item issue: work the board shows no item for, or
   linked to no item by mistake. One with an issue above it that was not gathered, finished or in a project not
   gathered, is not counted, and sub-issues in a project not gathered are not seen.

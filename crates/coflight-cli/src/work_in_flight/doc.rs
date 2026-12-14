@@ -271,7 +271,13 @@ fn by_area(body: &mut String, work: &WorkInFlight) {
     body.push_str("\n## 영역별 로드맵\n");
     for (group, roadmap) in &roadmaps {
         let _ = writeln!(body, "\n### {}\n", group_cell(&group.grouping));
-        let mut columns = vec!["영역", "진행 중", "기다림", "시작 전"];
+        let mut columns = vec![
+            "영역",
+            "진행 중",
+            "진행 중인 하위 이슈 없음",
+            "기다림",
+            "시작 전",
+        ];
         let shows_next = roadmap.areas.iter().any(|area| area.next.is_some());
         if shows_next {
             columns.push("다음 항목");
@@ -280,6 +286,7 @@ fn by_area(body: &mut String, work: &WorkInFlight) {
             let mut row = vec![
                 area_cell(area),
                 area.under_way.len().to_string(),
+                area.none_under_way.len().to_string(),
                 area.waiting.len().to_string(),
                 area.not_started.to_string(),
             ];
@@ -297,6 +304,7 @@ fn by_area(body: &mut String, work: &WorkInFlight) {
             .flat_map(|area| {
                 area.under_way
                     .iter()
+                    .chain(&area.none_under_way)
                     .chain(&area.waiting)
                     .map(move |item| (area, item))
             })
@@ -311,7 +319,7 @@ fn by_area(body: &mut String, work: &WorkInFlight) {
                     vec![
                         area_cell(area),
                         issue_cell(&item.tracked.issue),
-                        format!("`{}`", item.tracked.issue.status),
+                        status_cell(item.tracked, work),
                         item.unfinished_sub_issues.to_string(),
                     ]
                 },
@@ -1091,15 +1099,16 @@ mod tests {
              \n\
              ### App\n\
              \n\
-             | 영역 | 진행 중 | 기다림 | 시작 전 | 다음 항목 |\n\
-             | --- | --- | --- | --- | --- |\n\
-             | Accounts | 1 | 0 | 2 | [APP-2](mention://issue/issue-2) Work 2 |\n\
-             | Billing | 0 | 1 | 1 | [APP-6](mention://issue/issue-6) Work 6 |\n\
-             | 영역 없음 | 0 | 0 | 1 |  |\n\
+             | 영역 | 진행 중 | 진행 중인 하위 이슈 없음 | 기다림 | 시작 전 | 다음 항목 |\n\
+             | --- | --- | --- | --- | --- | --- |\n\
+             | Accounts | 1 | 1 | 0 | 2 | [APP-2](mention://issue/issue-2) Work 2 |\n\
+             | Billing | 0 | 0 | 1 | 1 | [APP-6](mention://issue/issue-6) Work 6 |\n\
+             | 영역 없음 | 0 | 0 | 0 | 1 |  |\n\
              \n\
              | 영역 | 시작한 항목 | 상태 | 끝나지 않은 하위 이슈 |\n\
              | --- | --- | --- | --- |\n\
              | Accounts | [APP-1](mention://issue/issue-1) Work 1 | `in_progress` | 2 |\n\
+             | Accounts | [APP-16](mention://issue/issue-16) Work 16 | `in_progress`<br>진행 중인 하위 이슈 없음 | 0 |\n\
              | Billing | [APP-4](mention://issue/issue-4) Work 4 | `blocked` | 0 |\n\
              \n\
              branch를 기록한 이슈 중 항목 이슈 아래에 없는 이슈는 2건입니다.\n",
@@ -1115,7 +1124,7 @@ mod tests {
         let unordered = shown(false);
         assert!(
             part(&unordered, "영역별 로드맵").contains(
-                "| 영역 | 진행 중 | 기다림 | 시작 전 |\n| --- | --- | --- | --- |\n| Accounts | 1 | 0 | 2 |\n"
+                "| 영역 | 진행 중 | 진행 중인 하위 이슈 없음 | 기다림 | 시작 전 |\n| --- | --- | --- | --- | --- |\n| Accounts | 1 | 1 | 0 | 2 |\n"
             ) && !unordered.contains("다음 항목"),
             "{unordered}"
         );
