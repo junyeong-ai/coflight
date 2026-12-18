@@ -58,10 +58,13 @@ in the Context of
 
 1. **The work in flight is the unfinished issues, gathered only when `coflight work-in-flight` is called.** It reads
    every project, or the ones named, with assignees, statuses, blockers, snapshots and what each last recorded. What
-   waits on a person comes first. What it could not read shows as unknown.
+   waits on a person comes first, each kind with what the person can do about it. What it could not read shows as
+   unknown.
 2. **What work touches together is judged by the scopes the repository defines.** Issues naming the same scope tell
-   each other through scope notices, and the work-in-flight doc lists them among what waits on a person. Changed paths
-   are not compared.
+   each other through scope notices, and the work-in-flight doc shows them apart from what waits on a person, since
+   nobody is asked to decide anything about them
+   ([coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md](coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md)).
+   Changed paths are not compared.
 3. **Agents and people judge conflicts and contradictions; Coflight blocks nothing.** Scope notices and the work in
    flight are facts beside that judgment. A person decides a duplicate and closes it with Multica's duplicate marking.
    Real conflicts surface when git merges; conflicts over a shared resource are caught by the repository's checks.

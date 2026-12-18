@@ -17,7 +17,7 @@ use super::{
     SHOWN, StartedItem, Tracked, WorkInFlight,
 };
 use crate::planned_scopes::Planned;
-use crate::roadmap::Awaited;
+use crate::roadmap::{self, Awaited};
 use crate::snapshot::{self, Published, ScopesFrom};
 use crate::{marker, sha256};
 
@@ -126,9 +126,9 @@ fn heading(work: &WorkInFlight, zone: &TimeZone) -> String {
 }
 
 /// What the doc says of the work: the counts and whose view it is, what waits on a person to
-/// decide, each project's roadmap by area, the issues waiting on others, and the issues under way
-/// by project. The roadmap comes before the issue-by-issue tables, so that a person who plans reads
-/// the shape of the work before its rows.
+/// decide, each project's roadmap by area, the issues waiting on others, the issues naming the same
+/// scopes, and the issues under way by project. The roadmap comes before the issue-by-issue tables,
+/// so that a person who plans reads the shape of the work before its rows.
 fn body(work: &WorkInFlight, viewer: &User, zone: &TimeZone) -> String {
     let time = |at: Timestamp| local(at, zone);
     let decisions = work.decisions();
@@ -188,20 +188,31 @@ fn body(work: &WorkInFlight, viewer: &User, zone: &TimeZone) -> String {
             ]
         },
     );
+    sharing(&mut body, work);
     by_project(&mut body, work, &time);
     body
 }
 
-/// What waits on a person to decide, each kind in a table when there are any.
+/// What waits on a person to decide, each kind in a table when there are any, under what the
+/// person can do about it: first about pieces of work, then about roadmap items.
 fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Timestamp) -> String) {
     body.push_str("\n## 사람이 정할 일\n");
     if decisions.count() == 0 {
         body.push_str("\n없습니다.\n");
         return;
     }
-    table(
+    about_work(body, decisions, time);
+    about_items(body, decisions, time);
+}
+
+/// What waits on a person about pieces of work: their runs, waits, branches, and the finished items
+/// they are left under.
+fn about_work(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Timestamp) -> String) {
+    explained_table(
         body,
         "### 멈춘 실행",
+        "에이전트나 스쿼드가 맡은 이슈의 마지막 실행이 실패하거나 취소된 뒤 다시 돌지 않았습니다. \
+         다시 맡기거나, 담당을 바꾸거나, 이슈를 닫아 주세요.",
         &["이슈", "프로젝트", "담당", "마지막 실행"],
         &decisions.stopped,
         |entry| {
@@ -213,9 +224,11 @@ fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Tim
             ]
         },
     );
-    table(
+    explained_table(
         body,
         "### 차단 이슈 없이 기다리는 이슈",
+        "`blocked`이지만 기다리는 이슈가 이어져 있지 않아, 어느 이슈가 끝나도 풀리지 않습니다. \
+         기다리는 일이 이슈라면 차단 이슈로 잇고, 기다림이 끝났으면 상태를 옮겨 주세요.",
         &["이슈", "프로젝트", "담당", "마지막 기록", "최근 댓글"],
         &decisions.waiting,
         |entry| {
@@ -228,24 +241,29 @@ fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Tim
             ]
         },
     );
-    table(
+    explained_table(
         body,
         "### branch를 찾을 수 없는 이슈",
-        &["이슈", "프로젝트", "담당", "branch", "찾지 못한 때"],
+        "이슈가 기록한 branch가 checkout에도 remote에도 없어, 작업이 어떻게 됐는지 저장소가 알려 주지 \
+         못합니다. 반영됐으면 `done`, 그만뒀으면 `cancelled`로 옮겨 주세요. 다른 branch에서 이어 가면 그 \
+         branch에서 `coflight work start --issue <이슈 키> --rebind`를 실행해 주세요.",
+        &["이슈", "프로젝트", "담당", "찾지 못한 때", "branch"],
         &decisions.absent,
         |entry| {
             vec![
                 issue_cell(&entry.tracked.issue),
                 group_cell(&entry.group.grouping),
                 assignee_cell(entry.tracked),
-                format!("`{}`", cell(&entry.fact.branch)),
                 time(entry.fact.since),
+                format!("`{}`", cell(&entry.fact.branch)),
             ]
         },
     );
-    table(
+    explained_table(
         body,
         "### 끝난 로드맵 항목 아래에 남은 이슈",
+        "위 로드맵 항목은 끝났는데 이 이슈는 끝나지 않았습니다. 이 작업도 끝났으면 닫고, 이어 가면 이어 갈 \
+         항목 아래로 옮겨 주세요.",
         &["이슈", "프로젝트", "상태", "담당", "끝난 항목"],
         &decisions.left_under_finished,
         |entry| {
@@ -258,9 +276,16 @@ fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Tim
             ]
         },
     );
-    table(
+}
+
+/// What waits on a person about roadmap items: those the roadmap left without saying how they ended,
+/// and those it plans under which nothing is under way or awaited.
+fn about_items(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Timestamp) -> String) {
+    explained_table(
         body,
         "### 로드맵에서 빠져 사람이 닫을 항목",
+        "로드맵이 더는 계획하지 않지만, 끝냈는지 그만뒀는지는 말하지 않았습니다. 끝냈으면 `done`, \
+         그만뒀으면 `cancelled`로 옮겨 주세요.",
         &["이슈", "프로젝트"],
         &decisions.departed,
         |entry| {
@@ -270,11 +295,41 @@ fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Tim
             ]
         },
     );
-    table(
+    explained_table(
         body,
-        "### 같은 범위를 내는 이슈",
+        "### 진행 중인 하위 이슈가 없는 로드맵 항목",
+        "시작한 항목인데 아래에 진행 중인 하위 이슈가 없고, 로드맵도 기다리는 것을 말하지 않습니다. \
+         항목이 끝났으면 로드맵에 끝났다고 적고, 남은 일이 있으면 다음 작업을 시작하고, 무엇을 \
+         기다리면 그것을 로드맵에 적어 주세요.",
+        &[
+            "항목",
+            "프로젝트",
+            "영역",
+            "시작 전 하위 이슈",
+            "마지막 기록",
+        ],
+        &decisions.nothing_under_way,
+        |entry| {
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+                roadmap::area_of(&entry.tracked.issue).map_or_else(|| "영역 없음".to_owned(), cell),
+                entry.fact.to_string(),
+                recorded_cell(entry.tracked, time),
+            ]
+        },
+    );
+}
+
+/// The pairs of issues under way that name a scope both, as their scope notices tell them. Nobody is
+/// asked to decide anything about a pair, so it is not counted among what waits on a person.
+fn sharing(body: &mut String, work: &WorkInFlight) {
+    explained_table(
+        body,
+        "## 같은 범위를 내는 이슈",
+        "두 이슈의 작업이 저장소가 정한 같은 범위를 바꿉니다. 범위 알림이 두 이슈에 서로를 알립니다.",
         &["이슈", "프로젝트", "함께 내는 이슈", "범위"],
-        &decisions.sharing,
+        &work.sharing(),
         |entry| {
             let (other, shared) = &entry.fact;
             vec![
@@ -509,6 +564,23 @@ fn digest_in(content: &str) -> Option<&str> {
     (last.closed && last.opening + 3 == lines.len())
         .then(|| marker::field(last.fields, "digest"))
         .flatten()
+}
+
+/// A table of `entries` under `heading` and the paragraph `explanation`, which says what the table
+/// holds or what to do about it, or nothing when there are none.
+fn explained_table<T>(
+    body: &mut String,
+    heading: &str,
+    explanation: &str,
+    columns: &[&str],
+    entries: &[Listed<'_, T>],
+    row: impl Fn(&Listed<'_, T>) -> Vec<String>,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let _ = writeln!(body, "\n{heading}\n\n{explanation}\n");
+    rows(body, columns, entries, row);
 }
 
 /// A table of `entries` under `heading`, or nothing when there are none.
@@ -1058,8 +1130,9 @@ mod tests {
         let shown = render(&work, &viewer, &TimeZone::UTC);
 
         assert!(
-            shown.contains("- 사람이 정할 일 4건. 진행 중인 이슈 4건, 시작 전 이슈 4건입니다.")
-                && shown.find("## 사람이 정할 일") < shown.find("## 다른 이슈를 기다리는 이슈"),
+            shown.contains("- 사람이 정할 일 2건. 진행 중인 이슈 4건, 시작 전 이슈 4건입니다.")
+                && shown.find("## 사람이 정할 일") < shown.find("## 다른 이슈를 기다리는 이슈")
+                && !part(&shown, "사람이 정할 일").contains("같은 범위"),
             "{shown}"
         );
         let on_hold = section(&shown, "### 차단 이슈 없이 기다리는 이슈");
@@ -1074,7 +1147,7 @@ mod tests {
                 && !departed.contains("APP-3"),
             "{shown}"
         );
-        let sharing = section(&shown, "### 같은 범위를 내는 이슈");
+        let sharing = section(&shown, "## 같은 범위를 내는 이슈");
         assert!(
             sharing.contains("| [APP-5](mention://issue/issue-5) Work 5 | App | [APP-6](mention://issue/issue-6) Work 6 | `api:a` |")
                 && sharing.contains("| [APP-5](mention://issue/issue-5) Work 5 | App | [APP-7](mention://issue/issue-7) Work 7 | `api:a` |")
@@ -1121,14 +1194,16 @@ mod tests {
         assert!(shown.contains("- 사람이 정할 일 1건."), "{shown}");
         let absent = section(&shown, "### branch를 찾을 수 없는 이슈");
         assert!(
-            absent.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | 없음 | `feature/gone` | 2026-12-03 09:00 |")
+            absent.contains("반영됐으면 `done`, 그만뒀으면 `cancelled`로 옮겨 주세요.")
+                && absent.contains("`coflight work start --issue <이슈 키> --rebind`")
+                && absent.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | 없음 | 2026-12-03 09:00 | `feature/gone` |")
                 && rows_in(absent) == 1,
             "{shown}"
         );
     }
 
     #[test]
-    fn a_doc_asks_a_person_about_an_issue_left_under_a_finished_item_rather_than_what_it_waits_on()
+    fn a_doc_asks_a_person_about_an_issue_left_under_a_finished_item_before_anything_else_about_it()
     {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -1155,12 +1230,18 @@ mod tests {
             write_json(root, &name, &above);
         }
         fs::write(root.join("issue-14.json"), "not JSON").unwrap();
+        // Whether its work goes on at all comes before where its branch went.
+        let mut gone = under(2, "in_progress", "issue-11");
+        gone["metadata"] = json!({
+            "coflight.branch": "feature/gone",
+            "coflight.branch_absent": json!({"branch": "feature/gone", "since": "2026-12-03T09:00:00Z"}).to_string(),
+        });
         write_json(
             root,
             "issues.json",
             &json!({"issues": [
                 under(1, "blocked", "issue-10"),
-                under(2, "in_progress", "issue-11"),
+                gone,
                 under(3, "in_progress", "issue-12"),
                 under(4, "in_progress", "issue-13"),
                 under(5, "in_progress", "issue-14"),
@@ -1175,7 +1256,8 @@ mod tests {
         assert!(
             shown.contains("- 사람이 정할 일 2건.")
                 && shown.contains("- 이슈 1건은 타임라인, 실행이나 상위 이슈를 읽지 못했습니다.")
-                && !shown.contains("### 차단 이슈 없이 기다리는 이슈"),
+                && !shown.contains("### 차단 이슈 없이 기다리는 이슈")
+                && !shown.contains("### branch를 찾을 수 없는 이슈"),
             "{shown}"
         );
         let left = section(&shown, "### 끝난 로드맵 항목 아래에 남은 이슈");
@@ -1243,6 +1325,19 @@ mod tests {
                 && app.contains(&row(8, "`in_progress`"))
                 && app.contains(&row(9, "`in_progress`"))
                 && app.matches("진행 중인 하위 이슈 없음").count() == 2,
+            "{shown}"
+        );
+        let idle = section(&shown, "### 진행 중인 하위 이슈가 없는 로드맵 항목");
+        assert!(
+            shown.contains("- 사람이 정할 일 3건.")
+                && idle.contains("항목이 끝났으면 로드맵에 끝났다고 적고")
+                && idle.contains(
+                    "| [APP-1](mention://issue/issue-1) Work 1 | App | 영역 없음 | 0 | 없음 |"
+                )
+                && idle.contains(
+                    "| [APP-4](mention://issue/issue-4) Work 4 | App | 영역 없음 | 1 | 없음 |"
+                )
+                && rows_in(idle) == 2,
             "{shown}"
         );
     }

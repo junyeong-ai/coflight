@@ -411,9 +411,16 @@ impl WorkInFlight {
     }
 
     /// The issues an agent or a squad has, with no run going and the last one, which failed or was
-    /// cancelled.
+    /// cancelled. One left under a finished item is not among them, as
+    /// [`WorkInFlight::waiting_on_no_issue`] says.
     pub(crate) fn stopped(&self) -> Vec<Listed<'_, &IssueRun>> {
-        self.listed(Tracked::stopped_run)
+        self.listed(|tracked| {
+            tracked
+                .finished_item_above()
+                .is_none()
+                .then(|| tracked.stopped_run())
+                .flatten()
+        })
     }
 
     /// Whether `issue` is one of the unfinished issues gathered.
@@ -448,9 +455,16 @@ impl WorkInFlight {
 
     /// The issues whose branch a `coflight branches` run found held neither by its checkout nor by
     /// the remote, while the repository could not tell where the work stands: only a person can tell
-    /// whether the work goes on elsewhere or is over.
+    /// whether the work goes on elsewhere or is over. One left under a finished item is not among
+    /// them, as [`WorkInFlight::waiting_on_no_issue`] says.
     pub(crate) fn absent(&self) -> Vec<Listed<'_, Absent>> {
-        self.listed(|tracked| Absent::of(&tracked.issue))
+        self.listed(|tracked| {
+            tracked
+                .finished_item_above()
+                .is_none()
+                .then(|| Absent::of(&tracked.issue))
+                .flatten()
+        })
     }
 
     /// The issues of roadmap items the roadmap no longer plans that Coflight leaves to a person to
@@ -481,6 +495,41 @@ impl WorkInFlight {
             && !self
                 .issues()
                 .any(|(_, other)| other.issue.parent.as_ref() == Some(id) && other.under_way)
+    }
+
+    /// Where the work of `item`, the issue of a roadmap item its roadmap plans whose work is under
+    /// way, stands.
+    fn item_work(&self, item: &Tracked) -> ItemWork {
+        if item.issue.status == StatusKey::blocked() {
+            ItemWork::Waiting
+        } else if !self.no_sub_issue_under_way(item) {
+            ItemWork::UnderWay
+        } else if Awaited::of(&item.issue) == Awaited::Nothing {
+            ItemWork::NothingUnderWay
+        } else {
+            ItemWork::Waiting
+        }
+    }
+
+    /// How many of the sub-issues of `issue` gathered are unfinished. A sub-issue in a project not
+    /// gathered is not seen.
+    fn unfinished_sub_issues(&self, issue: &Issue) -> usize {
+        self.issues()
+            .filter(|(_, other)| other.issue.parent.as_ref() == Some(&issue.id))
+            .count()
+    }
+
+    /// The issues of roadmap items the roadmap plans, started, under which no work is under way and
+    /// for which the roadmap names nothing awaited ([`ItemWork::NothingUnderWay`]), with how many of
+    /// their sub-issues gathered have not started: only a person can tell whether the item is done,
+    /// its next work is to start, or it waits on something its roadmap does not say.
+    pub(crate) fn nothing_under_way(&self) -> Vec<Listed<'_, usize>> {
+        self.listed(|tracked| {
+            (planned_item(&tracked.issue)
+                && tracked.under_way
+                && self.item_work(tracked) == ItemWork::NothingUnderWay)
+                .then(|| self.unfinished_sub_issues(&tracked.issue))
+        })
     }
 
     /// The pairs of issues that name a scope both, as a scope notice tells them: compared with each
@@ -522,7 +571,8 @@ impl WorkInFlight {
         pairs
     }
 
-    /// What waits on a person to decide.
+    /// What waits on a person to decide. Issues naming the same scopes are not among it: a scope
+    /// notice tells their sessions of each other, and nobody is asked to decide anything.
     pub(crate) fn decisions(&self) -> Decisions<'_> {
         Decisions {
             stopped: self.stopped(),
@@ -530,7 +580,7 @@ impl WorkInFlight {
             absent: self.absent(),
             left_under_finished: self.left_under_finished(),
             departed: self.departed(),
-            sharing: self.sharing(),
+            nothing_under_way: self.nothing_under_way(),
         }
     }
 
@@ -549,7 +599,7 @@ impl WorkInFlight {
         let mut named: BTreeMap<&str, Vec<&Tracked>> = BTreeMap::new();
         let mut unnamed: Vec<&Tracked> = Vec::new();
         for tracked in &group.issues {
-            if roadmap::item_key(&tracked.issue).is_none() || roadmap::has_left(&tracked.issue) {
+            if !planned_item(&tracked.issue) {
                 continue;
             }
             match roadmap::area_of(&tracked.issue) {
@@ -608,19 +658,12 @@ impl WorkInFlight {
             }
             let started = StartedItem {
                 tracked,
-                unfinished_sub_issues: self
-                    .issues()
-                    .filter(|(_, other)| other.issue.parent.as_ref() == Some(&tracked.issue.id))
-                    .count(),
+                unfinished_sub_issues: self.unfinished_sub_issues(&tracked.issue),
             };
-            if tracked.issue.status == StatusKey::blocked() {
-                area.waiting.push(started);
-            } else if !self.no_sub_issue_under_way(tracked) {
-                area.under_way.push(started);
-            } else if Awaited::of(&tracked.issue) == Awaited::Nothing {
-                area.none_under_way.push(started);
-            } else {
-                area.waiting.push(started);
+            match self.item_work(tracked) {
+                ItemWork::UnderWay => area.under_way.push(started),
+                ItemWork::NothingUnderWay => area.none_under_way.push(started),
+                ItemWork::Waiting => area.waiting.push(started),
             }
         }
         area
@@ -660,14 +703,16 @@ impl WorkInFlight {
     }
 }
 
-/// What waits on a person to decide, each kind with the issues it holds.
+/// What waits on a person to decide, each kind with the issues it holds. An issue left under a
+/// finished item is in no other kind.
 pub(crate) struct Decisions<'a> {
     pub(crate) stopped: Vec<Listed<'a, &'a IssueRun>>,
     pub(crate) waiting: Vec<Listed<'a, ()>>,
     pub(crate) absent: Vec<Listed<'a, Absent>>,
     pub(crate) left_under_finished: Vec<Listed<'a, &'a Issue>>,
     pub(crate) departed: Vec<Listed<'a, ()>>,
-    pub(crate) sharing: Vec<Listed<'a, (&'a Tracked, Vec<SharedScope>)>>,
+    /// With how many sub-issues of each have not started.
+    pub(crate) nothing_under_way: Vec<Listed<'a, usize>>,
 }
 
 impl Decisions<'_> {
@@ -677,8 +722,25 @@ impl Decisions<'_> {
             + self.absent.len()
             + self.left_under_finished.len()
             + self.departed.len()
-            + self.sharing.len()
+            + self.nothing_under_way.len()
     }
+}
+
+/// Where the work of a started item issue its roadmap plans stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemWork {
+    /// Work under it is under way, or it records a branch and is the work itself.
+    UnderWay,
+    /// It is `blocked`, or no work under it is under way and its roadmap names what it awaits.
+    Waiting,
+    /// No work under it is under way and its roadmap names nothing it awaits, such as one whose last
+    /// sub-issue landed while the roadmap still plans it.
+    NothingUnderWay,
+}
+
+/// Whether `issue` is the issue of a roadmap item its roadmap still plans.
+fn planned_item(issue: &Issue) -> bool {
+    roadmap::item_key(issue).is_some() && !roadmap::has_left(issue)
 }
 
 /// An unfinished issue, with what a list holds it for.
@@ -704,16 +766,14 @@ pub(crate) struct RoadmapByArea<'a> {
 pub(crate) struct Area<'a> {
     /// The area's name, or `None` for the items that record none.
     pub(crate) name: Option<&'a str>,
-    /// The items whose work is under way, as [`Tracked::under_way`] says, other than those waiting
-    /// and those under which nothing is. Each list is by place, then by number.
+    /// The items whose work is under way ([`ItemWork::UnderWay`]). Each list is by place, then by
+    /// number.
     pub(crate) under_way: Vec<StartedItem<'a>>,
-    /// The items started and not waiting under which no work is under way
-    /// ([`WorkInFlight::no_sub_issue_under_way`]), such as one whose last sub-issue landed while the
-    /// roadmap still plans it, naming nothing it awaits: counted apart, so an area's work under way
-    /// counts only work moving, and its items waiting only those something is in the way of.
+    /// The items started under which nothing is under way or awaited
+    /// ([`ItemWork::NothingUnderWay`]): counted apart, so an area's work under way counts only work
+    /// moving, and its items waiting only those something is in the way of.
     pub(crate) none_under_way: Vec<StartedItem<'a>>,
-    /// The items in `blocked`, and those started under which no work is under way and whose roadmap
-    /// names what they await ([`Awaited`]).
+    /// The items waiting ([`ItemWork::Waiting`]).
     pub(crate) waiting: Vec<StartedItem<'a>>,
     /// How many items have not started.
     pub(crate) not_started: usize,
@@ -1065,5 +1125,7 @@ esac
             ]
         );
         assert_eq!(roadmap.outside_items, 2);
+        // The item counted apart for having nothing under way or awaited is a person's to decide.
+        assert_eq!(keys(&work.nothing_under_way()), ["APP-16"]);
     }
 }

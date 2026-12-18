@@ -19,10 +19,12 @@ coflight work-in-flight --project <project>      # that project only; repeat it 
 
 The output is in Korean, as everything Coflight posts is, in this order:
 
-1. What waits on a person to decide (`사람이 정할 일`).
+1. What waits on a person to decide (`사람이 정할 일`), each kind under a line saying what the person can
+   do.
 2. Each project's roadmap by area (`영역별 로드맵`), for a project with an item issue.
 3. Issues waiting on other issues (`다른 이슈를 기다리는 이슈`).
-4. Issues under way, a section per project.
+4. Issues naming the same scopes (`같은 범위를 내는 이슈`).
+5. Issues under way, a section per project.
 
 ### What waits on a person
 
@@ -33,7 +35,16 @@ The output is in Korean, as everything Coflight posts is, in this order:
 | Issues whose branch is gone (`branch를 찾을 수 없는 이슈`) | Issues whose branch the repository's branch facts told about before and now cannot, while neither the checkout that ran `coflight branches` nor the remote holds it, and since when. Close the issue if its work is over, or move its record to the branch the work went on with `coflight work start --issue <key> --rebind` there |
 | Issues left under a finished item (`끝난 로드맵 항목 아래에 남은 이슈`) | Unfinished issues right under an item issue that is done or cancelled, with that item, as when the roadmap gave an item up while work under it waited. Close the issue if its work is over too, or move it with `multica issue update <issue> --parent <item issue>` to the item it goes on under. What such an issue waits on is not listed as waiting on no blocker |
 | Roadmap items for a person to close (`로드맵에서 빠져 사람이 닫을 항목`) | Item issues the roadmap no longer plans and which have no unfinished sub-issue, left open by Coflight because it cannot tell whether they were done or dropped, or because a person keeps a dropped one in `backlog` or in a status of its project's own workflow. Sub-issues outside the gathered projects are not seen |
-| Issues naming the same scopes (`같은 범위를 내는 이슈`) | Pairs of issues naming the same scope, by the rules of scope notices, at least one of them with a snapshot. Whose scope it is stays undecided |
+| Items with no sub-issue under way (`진행 중인 하위 이슈가 없는 로드맵 항목`) | Started item issues the roadmap still plans, with no branch of their own, no sub-issue under way and nothing the roadmap names as awaited, with their area and how many of their sub-issues have not started. The item may be done, its next work may be there to start, or it may wait on something the roadmap does not say; whoever keeps the roadmap says which |
+
+An issue left under a finished item is asked about there alone, since whether its work goes on at all
+comes before what it waits on, where its branch went or how its run ended.
+
+### Issues naming the same scopes
+
+Pairs of issues naming the same scope, by the rules of scope notices, at least one of them with a
+snapshot. Scope notices already tell both issues of each other and nobody is asked to decide anything, so
+they are not counted among what waits on a person. Whose scope it is stays undecided.
 
 ### The roadmap by area
 
@@ -47,7 +58,7 @@ done counts until its issue is closed.
 - An item started with no sub-issue under way and no branch of its own has no work moving under it, so it
   is not counted as under way. When its roadmap names [what it awaits](repository-contract.md#declare-the-roadmap),
   it counts as waiting, as a `blocked` one does; what its roadmap names nothing for may be there to take
-  up, or may wait on something the roadmap does not say.
+  up, or may wait on something the roadmap does not say, and is listed among what waits on a person.
 - Of the items not started, those whose roadmap names what they await follow in brackets: `5 (기다림 2)`.
 - The items started, with how many of their sub-issues are unfinished. Items not started are only
   counted; the board lists them.

@@ -74,7 +74,8 @@ pub struct WorkInFlightError(Box<dyn Error + Send + Sync>);
 
 /// Gathers the work in flight of the workspace, as far as the member signed in to Multica can see
 /// it: what waits on a person to decide, each project's roadmap by area, the issues waiting on
-/// others, and the issues under way by project, with how many have not started. Returns it as
+/// others, the issues naming the same scopes, and the issues under way by project, with how many
+/// have not started. Returns it as
 /// Markdown, or writes it to a Multica doc and returns what it did, each ending with a newline.
 ///
 /// # Errors
