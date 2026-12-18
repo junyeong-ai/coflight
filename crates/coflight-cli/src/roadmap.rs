@@ -461,6 +461,14 @@ pub(crate) enum ItemError {
     )]
     None(String),
     #[error(
+        "`{issue}` is the issue of the roadmap item `{item}`, and `--parent` takes the item's key: give `--parent {item}`"
+    )]
+    IssueOfItem { issue: IssueKey, item: String },
+    #[error(
+        "`{0}` is an issue that keeps no roadmap item; `--parent` takes the key or a ref of a roadmap item"
+    )]
+    NotAnItem(IssueKey),
+    #[error(
         "`{name}` is the key or a ref of several roadmap items, whose issues are {}; give the key of the one you mean",
         listed_keys(.issues.iter())
     )]
@@ -468,7 +476,8 @@ pub(crate) enum ItemError {
 }
 
 /// The one item issue among `recording`, the unfinished issues of a repository, whose item has the
-/// key or a ref `name`.
+/// key or a ref `name`. A `name` that is the key of one of those issues instead, as the board shows
+/// it, is refused with the item that issue keeps, if any.
 pub(crate) fn item_named(recording: &[Issue], name: &str) -> Result<Issue, ItemError> {
     let mut named: Vec<&Issue> = recording
         .iter()
@@ -478,7 +487,21 @@ pub(crate) fn item_named(recording: &[Issue], name: &str) -> Result<Issue, ItemE
         })
         .collect();
     match named.len() {
-        0 => Err(ItemError::None(name.to_owned())),
+        0 => Err(
+            match recording
+                .iter()
+                .find(|issue| issue.key.as_ref().eq_ignore_ascii_case(name))
+            {
+                Some(issue) => match item_key(issue) {
+                    Some(item) => ItemError::IssueOfItem {
+                        issue: issue.key.clone(),
+                        item: item.to_owned(),
+                    },
+                    None => ItemError::NotAnItem(issue.key.clone()),
+                },
+                None => ItemError::None(name.to_owned()),
+            },
+        ),
         1 => Ok(named.remove(0).clone()),
         _ => Err(ItemError::Several {
             name: name.to_owned(),

@@ -2128,6 +2128,15 @@ esac
         let board = Board::new();
         item(&board, 5, "sign-in", r#"["plan-auth"]"#);
         item(&board, 6, "reset", r#"["plan-auth"]"#);
+        board.issue(7, "todo", None);
+        fs::write(
+            board
+                .root
+                .path()
+                .join("issues/issue-7/meta-coflight.repository"),
+            board.git.repository().unwrap().as_str(),
+        )
+        .unwrap();
         let under = |parent: &str| {
             start(Start {
                 title: Some("Sign-in form".to_owned()),
@@ -2145,6 +2154,12 @@ esac
                 "export",
                 "no unfinished issue of this repository keeps a roadmap item whose key or ref is `export`",
             ),
+            // The key the board shows for the item's issue names the item to use instead.
+            (
+                "app-5",
+                "`APP-5` is the issue of the roadmap item `sign-in`, and `--parent` takes the item's key: give `--parent sign-in`",
+            ),
+            ("APP-7", "`APP-7` is an issue that keeps no roadmap item"),
         ] {
             let error = board.run(&under(parent)).unwrap_err().to_string();
             assert!(error.starts_with(refused), "{error}");
