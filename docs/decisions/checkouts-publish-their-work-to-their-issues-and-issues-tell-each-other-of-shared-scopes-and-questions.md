@@ -148,7 +148,7 @@ started, as it does on every rebase of branches that name a shared resource they
 | Add a read that leaves the read position | More CLI, and the caller must decide which consumer marks comments read |
 | Keep time validity, renewed by a periodic job | Liveness by time drops snapshots of work still in progress from comparison, a job publishes outside any agent session so no snapshot names one, and a job covers only the machine it runs on |
 | Publish from Coflight's agent CLI hook when the branch changes | Adds latency to the agent's tool calls, and misses commits made outside a session |
-| Drop snapshots and scope notices | Loses the only signal of overlap between checkouts before the 2026-12-20 measurement judges it |
+| Drop snapshots and scope notices | Coordination stays as it is until others work on the board ([coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md](coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md)), and they are the only signal of overlap between checkouts |
 | A new comment for every change of a pair's overlap | Notices and their withdrawals, which nobody answered, buried the issues' own comments |
 | Show overlap in the work in flight only, posting no notice | The other issue's session would learn of a pair only by reading the work in flight, which nothing puts in its context |
 
@@ -156,6 +156,6 @@ started, as it does on every rebase of branches that name a shared resource they
 
 - Multica offers conditional or multi-key metadata writes, or metadata writes stop changing the activity time.
 - Multica's CLI offers events to read on from a position. Then the read position is revisited.
-- The 2026-12-20 measurement finds that scope notices change nothing, such as none leading the other side to change its
-  order or scope. Then dropping them is weighed.
+- Once people other than the one who runs the sessions work on the board, scope notices still change nothing, such as
+  none leading the other side to change its order or scope. Then dropping them is weighed.
 - One consumer per clone is not enough to share new comments. Then a read that leaves the position is weighed again.

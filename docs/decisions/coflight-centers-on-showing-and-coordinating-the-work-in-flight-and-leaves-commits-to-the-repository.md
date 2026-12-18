@@ -9,7 +9,7 @@ created: 2026-12-04
 
 ## Context
 
-The maintainer decided this on 2026-12-04, 2026-12-06 and 2026-12-10.
+The maintainer decided this on 2026-12-04, 2026-12-06, 2026-12-10 and 2026-12-18.
 
 **2026-12-04: what Coflight owns.** A repository where one person runs many agent sessions keeps planning, approval,
 review and checks in its own harness, and most of Coflight overlapped that. Two things did not: the work in flight seen
@@ -61,12 +61,22 @@ The specific decisions from that review are in
 and
 [coflight-names-the-agent-sessions-its-writes-ran-in-and-assigns-started-work-to-its-caller.md](coflight-names-the-agent-sessions-its-writes-ran-in-and-assigns-started-work-to-its-caller.md).
 
+**2026-12-18: showing comes first.** The maintainer weighed where the next work goes. Where one person runs every
+session, the sessions coordinate with each other directly, and what the board carries between them, scope notices,
+questions and notes, is acted on by no one. What such a workspace needs is a board from which a person outside the
+sessions reads what is under way and what waits on them to decide.
+
+- Options: "보여 주기에 집중 (권장)", "12-20 측정까지 유지", "조율 기능 강화"
+- Chosen: "보여 주기에 집중 (권장)"
+
 ## Decision
 
-1. **The center is showing and coordinating the work in flight.** It covers linking issues to branches, the statuses
-   work verbs and branch facts move, publishing work before a push, scopes and scope notices, the work-in-flight doc,
-   roadmap items, questions, notes and new comments, and their public contracts. The next work is chosen from within
-   this.
+1. **The center is showing the work in flight, and coordinating it as far as that already goes.** It covers linking
+   issues to branches, the statuses work verbs and branch facts move, publishing work before a push, scopes and scope
+   notices, the work-in-flight doc, roadmap items, questions, notes and new comments, and their public contracts.
+   Showing comes first: a person outside the sessions reads from the board what is under way, what waits on whom, and
+   what waits on them to decide. Scope notices, questions, notes and new comments stay as they are, and conflicts
+   between branches in flight are not predicted. The next work is chosen from within this, showing first.
 2. **What crosses checkouts, people and repositories is Coflight's.** It needs a place everyone shares, so no
    repository can do it alone.
 3. **A repository's engineering is the repository's.** That covers planning, approval, checks, merges, review, commit
@@ -117,13 +127,15 @@ and
 | Also ship an MCP server | Both agent CLIs call shell commands, and tooling and people use the same command. A server must be registered per session, its tool list always takes context, and the same work keeps two surfaces |
 | Design unattended runs once a team adopts them | Less work now, but the maintainer chose to design them now as something Coflight will support |
 | Observe and decide later | Without a boundary, every request repeats the same weighing |
+| Grow coordination: predict conflicts between branches in flight, or widen scope notices | Where one person's sessions coordinate directly, one more signal on the board goes unused like the others; it is weighed once others work on the board |
+| Measure real use once more before choosing | The maintainer chose without waiting for it |
 
 ## What would reopen it
 
 - A repository wants Coflight to make its commits and pull requests.
 - Coflight must run where an agent cannot call shell commands. Then an MCP server is weighed again.
-- Real use shows no case of a scope notice, question or new comment changing what someone did. Then the value of the
-  center is weighed again.
+- People other than the one who runs the sessions work on the board, or a scope notice, question or new comment
+  changes what someone does. Then growing coordination, conflict prediction included, is weighed again.
 - The shared work goes unused in adopting repositories, or a repository's records and Coflight's drift apart so a
   person must reconcile them.
 - A new repository builds its own wrapper or validator again because what Coflight builds falls short.
