@@ -1,5 +1,20 @@
 {
   "$defs": {
+    "BranchLinking": {
+      "description": "Who links a branch that holds work to its issue, with `coflight work start`.",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "A local session: the agent CLI hook tells it once when no issue records its branch.",
+          "type": "string"
+        },
+        {
+          "const": "tooling",
+          "description": "The repository's own tooling, such as a job that starts the issue of each branch it finds:\nthe hook says nothing of a branch no issue records yet.",
+          "type": "string"
+        }
+      ]
+    },
     "BranchesCommand": {
       "additionalProperties": false,
       "description": "The command that prints where the work on each branch stands. `coflight branches` runs it at the\ncheckout's root after fetching the base branch, and reads this command\nfrom the contract the base branch holds at that commit, which it names in\n`COFLIGHT_BASE_BRANCH_HEAD` beside the base branch's name in `COFLIGHT_BASE_BRANCH`. Its standard\ninput lists the branches the repository's unfinished issues record, one to a line. It prints\n`coflight-branches.v1`, answering each branch it was given once, with `unknown` for one it\ncannot tell. When it fails, prints what does not fit, or leaves a branch it was given\nunanswered, nothing is written.",
@@ -135,6 +150,10 @@
   "additionalProperties": false,
   "description": "What a repository declares for Coflight to follow, in `coflight.toml` at its root.",
   "properties": {
+    "branch_linking": {
+      "$ref": "#/$defs/BranchLinking",
+      "description": "Who links a branch that holds work to its issue. Declare `tooling` only when the\nrepository's own tooling links every such branch, wherever it is checked out, so that no\nbranch is left for a session to link."
+    },
     "branches": {
       "anyOf": [
         {

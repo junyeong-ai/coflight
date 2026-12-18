@@ -403,7 +403,10 @@ What to know:
   output, it marks comments read that the session never sees.
 - When no issue records the branch and it has commits the base branch lacks, the hook tells the session
   once, with the commands that link the work to an issue ([Issue branch](#issue-branch)). It links nothing
-  itself. Commits made outside a session, and a session whose agent CLI runs no project hooks, are not told.
+  itself. Commits made outside a session, a session whose agent CLI runs no project hooks, and a repository
+  whose contract says its own tooling links every branch
+  ([Declare who links a branch to its issue](repository-contract.md#declare-who-links-a-branch-to-its-issue))
+  are not told.
 - In a Multica run, the hook passes only what Multica does not give the run: notes opening with `/note`,
   comments on the roadmap item's issue, and answers to questions. Other comments on the run's issue
   Multica puts into the running turn or a next run, by its own rules

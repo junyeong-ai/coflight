@@ -2,17 +2,20 @@
 //! lacks and no issue records the branch, so nobody following the board sees the work. A session
 //! that is not told learns of it only when a work verb finds no issue to move, after the work. It
 //! is told once for a branch, since whether the work needs an issue is the repository's and the
-//! person's to say, and nothing is held up by it.
+//! person's to say, and nothing is held up by it. A repository whose contract at the base commit
+//! says its own tooling links every branch ([`BranchLinking::Tooling`]) leaves the session nothing
+//! to do, so it is not told.
 
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use coflight_contract::CommitSha;
+use coflight_contract::{BranchLinking, CommitSha};
 use coflight_multica::Multica;
 
 use super::{Held, HookError, keep};
 use crate::base_branch::{self, BaseBranch, ProjectError};
+use crate::base_commit::Base;
 use crate::git::Git;
 use crate::sha256;
 
@@ -27,8 +30,9 @@ pub(super) struct Unlinked {
 
 impl Unlinked {
     /// The work on `branch`, which the checkout `git` is on and no issue records, or `None` when
-    /// there is nothing to tell of it: the session was told, or the branch is the base branch or the
-    /// remote's default one, where work lands rather than goes on, or has no commit of its own.
+    /// there is nothing to tell of it: the session was told, the branch is the base branch or the
+    /// remote's default one, where work lands rather than goes on, or has no commit of its own, or
+    /// the repository's tooling links it.
     /// Which branch is the base is the project's to say, so telling takes several calls to Multica;
     /// a commit with nothing to tell is kept, so that a session that goes on at it, as one on the
     /// base branch does for long, makes them once.
@@ -59,14 +63,22 @@ impl Unlinked {
             }
             Err(ProjectError::Multica(error)) => return Err(error.into()),
         };
-        let base = BaseBranch::of_project(multica, git, Some(&project.id))?;
-        if branch == base.name() || git.base_commit(base.name())? == head {
+        let base = Base::read(
+            git,
+            BaseBranch::of_project(multica, git, Some(&project.id))?,
+        )?;
+        // Where the repository's own tooling links every branch, the session has nothing to do.
+        let linked_by_tooling = base
+            .contract
+            .as_ref()
+            .is_some_and(|contract| contract.branch_linking == BranchLinking::Tooling);
+        if branch == base.branch.name() || base.commit == head || linked_by_tooling {
             judged.write(&Verdict::NothingAt(head))?;
             return Ok(None);
         }
         Ok(Some(Self {
             branch: branch.to_owned(),
-            base: base.name().to_owned(),
+            base: base.branch.name().to_owned(),
             judged,
         }))
     }
@@ -145,6 +157,8 @@ impl Judged {
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    use coflight_contract::RepoContract;
 
     use super::super::tests::{answered_by, context_of};
     use super::super::{Run, TIME_TO_READ};
@@ -260,5 +274,23 @@ mod tests {
         git(&board.work, &["switch", "--quiet", BRANCH]);
         commit(&board);
         said_nothing(&board, "no project lists the repository");
+    }
+
+    #[test]
+    fn nothing_is_told_where_the_contract_at_the_base_commit_says_tooling_links_every_branch() {
+        let board = Board::new();
+        git(&board.work, &["switch", "--quiet", "main"]);
+        fs::write(
+            board.work.join(RepoContract::FILE),
+            "version = 0\nbranch_linking = \"tooling\"\n",
+        )
+        .unwrap();
+        git(&board.work, &["add", "--all"]);
+        commit(&board);
+        git(&board.work, &["push", "--quiet", "origin", "main"]);
+        git(&board.work, &["switch", "--quiet", BRANCH]);
+        git(&board.work, &["rebase", "--quiet", "main"]);
+        commit(&board);
+        said_nothing(&board, "the repository's tooling links the branch");
     }
 }

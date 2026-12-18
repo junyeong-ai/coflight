@@ -32,6 +32,13 @@ of such work, and its session learns so only when a work verb finds no issue to 
 - Options: "세션 hook에서 알리기 (권장)", "git hook에서 알리기", "더하지 않기"
 - Chosen: "세션 hook에서 알리기 (권장)"
 
+On 2026-12-18 the question was what the hook tells a session where the repository's own tooling starts the issue of
+every branch that holds work. There the notice asks the session to act on something nobody leaves to it, and the
+session spends its time finding that out.
+
+- Options: "계약에 선언하면 알리지 않음 (권장)", "알림 문구만 고침", "그대로 둠"
+- Chosen: "계약에 선언하면 알리지 않음 (권장)"
+
 Commits are the repository's
 ([coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md](coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md)).
 
@@ -47,7 +54,8 @@ Commits are the repository's
      the context.
    - Work on no issue: when no issue records the branch and it has commits the base branch lacks, it tells a local
      session once for the branch how to link them. Whether the work needs an issue is the repository's instructions'
-     and the person's to say, so Coflight creates none and does not repeat it.
+     and the person's to say, so Coflight creates none and does not repeat it. A repository whose own tooling links
+     every branch that holds work declares so in its contract, and its sessions are not told.
 3. **No Coflight hook blocks work.** The hook never fails or stops the session's work.
 4. **Coflight does not separately report a run that ends unfinished.** Multica shows the run's state and last answer on
    the issue. The next run on the issue reuses the workdir and resumes from the leftover changes.
@@ -75,6 +83,8 @@ Commits are the repository's
 | A comment wrapper in each repository | Each rebuilds it and can get each agent CLI's and event's output form wrong; a wrong form marks comments read and loses them |
 | Read comments in a git hook | Commits inside scripts or a rebase swallow the output, so comments marked read never reach the session |
 | Tell of work on no issue in the git hook that publishes | A commit inside a script swallows the output, and a subagent's temporary branch would need a setting to leave it out, while an agent CLI names a subagent in its events |
+| Tell a session that its repository's tooling will link the branch | It still interrupts the session once for each branch, with nothing for it to do |
+| Judge from the repository's other declarations or files whether its tooling links branches | A guess, wrong wherever a repository's tooling works differently |
 | Split reading and marking read into two steps | Unneeded when the hook answers in context form within its time, and it leaves each repository's wrapper to chain the steps correctly |
 
 ## What would reopen it
@@ -82,4 +92,5 @@ Commits are the repository's
 - A run that ended unfinished is seen burying changes.
 - Multica gives custom runtime profile processes time to clean up after the run, or tells the wrapper the run ended.
 - Sessions told that their work is on no issue often go on without linking one, so it is missing from the board.
+- A repository that declares its tooling links every branch leaves branches unlinked, so their work goes untold.
 - Claude Code's and Codex's hook input and output diverge, so one command cannot answer both.

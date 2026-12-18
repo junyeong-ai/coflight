@@ -1,9 +1,10 @@
 //! What a maintainer meets when `coflight.toml` is right, and when it is wrong.
 
-use coflight_contract::{ContractError, Pointer, Problem, RepoContract, Rule};
+use coflight_contract::{BranchLinking, ContractError, Pointer, Problem, RepoContract, Rule};
 
 const FULL: &str = r#"
 version = 0
+branch_linking = "tooling"
 
 [[setup]]
 run = "pnpm install --frozen-lockfile"
@@ -92,8 +93,11 @@ fn a_contract_reads_with_its_defaults() {
         ("scripts/branches", 600)
     );
 
+    assert_eq!(contract.branch_linking, BranchLinking::Tooling);
+
     let bare = RepoContract::parse("version = 0").unwrap();
     assert!(bare.setup.is_empty() && bare.writable.is_empty());
+    assert_eq!(bare.branch_linking, BranchLinking::Session);
     assert_eq!(
         (bare.scopes, bare.roadmap, bare.branches),
         (None, None, None)

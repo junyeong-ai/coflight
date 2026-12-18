@@ -33,6 +33,23 @@ pub struct RepoContract {
     /// `coflight branches` brings each branch's issue to. Without it, the work verbs move the issues
     /// as the repository's tooling calls them.
     pub branches: Option<BranchesCommand>,
+    /// Who links a branch that holds work to its issue. Declare `tooling` only when the
+    /// repository's own tooling links every such branch, wherever it is checked out, so that no
+    /// branch is left for a session to link.
+    #[serde(default)]
+    pub branch_linking: BranchLinking,
+}
+
+/// Who links a branch that holds work to its issue, with `coflight work start`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchLinking {
+    /// A local session: the agent CLI hook tells it once when no issue records its branch.
+    #[default]
+    Session,
+    /// The repository's own tooling, such as a job that starts the issue of each branch it finds:
+    /// the hook says nothing of a branch no issue records yet.
+    Tooling,
 }
 
 /// A command that prepares a fresh checkout.

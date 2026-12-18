@@ -20,6 +20,7 @@ use serde::Deserialize;
 use self::unlinked::Unlinked;
 use super::{Heard, Held, IssueComments, ReadError, describe_comment};
 use crate::base_branch::BaseBranchError;
+use crate::base_commit::BaseError;
 use crate::git::{Git, GitError};
 use crate::issue_branch::{self, BranchError, OnBranch};
 use crate::issue_comment;
@@ -129,6 +130,8 @@ pub(crate) enum HookError {
     Branch(#[from] BranchError),
     #[error(transparent)]
     BaseBranch(#[from] BaseBranchError),
+    #[error(transparent)]
+    Base(#[from] BaseError),
     #[error(transparent)]
     Read(#[from] ReadError),
     #[error("cannot keep when this checkout last read Multica for its branch, in {path}: {cause}")]

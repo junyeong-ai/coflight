@@ -216,6 +216,21 @@ timeout = "1m"
 ]}
 ```
 
+## Declare who links a branch to its issue
+
+A local session links its branch to an issue with `coflight work start`, and the agent CLI hook tells it
+once when no issue records a branch with commits of its own. A repository whose own tooling links every
+branch that holds work, such as a scheduled job that starts the issue of each branch it finds, declares
+so, and the hook says nothing of a branch no issue records yet.
+
+```toml
+branch_linking = "tooling"
+```
+
+- Declare it only when the tooling covers every branch, wherever it is checked out. A session on a branch
+  the tooling misses is then told nothing, and its work stays off the board.
+- The default is `"session"`.
+
 ## Declare setup commands and writable paths
 
 A repository that uses unattended Multica runs ([multica-runs.md](multica-runs.md)) declares the commands
