@@ -27,6 +27,9 @@ Three questions followed:
 | Whether the doc shows the order within an area | "선언한 곳만 보인다 (권장)" |
 | Whether `coflight work start` must be told which item a new issue goes under, a change to the CLI's contract | "반드시 고르게 한다 (권장)" |
 
+On 2026-12-18 the maintainer weighed a view of the work finished lately again, while no one outside the sessions read
+the board, and chose "둘 다 보류하고 이유 기록 (권장)".
+
 ## Decision
 
 1. **A roadmap item may name its area, and a roadmap may say its order is the order work takes them.**
@@ -59,13 +62,13 @@ Three questions followed:
 | --- | --- |
 | Board column order (`position`) from the roadmap | Where the order is not the order work takes them, showing it states a priority nobody set |
 | A note on the item when a sub-issue lands | The item already lists its sub-issues, and its closing note gives the reason |
-| Items finished this week | Multica gives no finishing time but the timeline, and `updated_at` moves on any write; reading every finished item's timeline on each pass costs too much |
+| Items finished this week | A finished issue says its work landed on the base branch, not that its users have it, so the view would be read as what shipped; work under no item would show under no area; and Multica gives no finishing time but the timeline, and `updated_at` moves on any write, so each pass would read every finished issue's timeline |
 | An area for work under no item, from its scopes or branch name | Only the repository knows it, and reading either would guess |
 | Coflight reads the area from each title's prefix | Ties Coflight to a title grammar, and leaves the name in two places |
 | `--outside-roadmap` for work under no item | Misreads work under a row a repository keeps off the board |
 
 ## What would reopen it
 
-- A person who plans, using the board for a week, needs what the summary or the label leaves out, such
-  as the work finished lately or a note on each landing.
+- A person who plans, using the board for a week while most work sits under an item, needs what the summary
+  or the label leaves out, such as the work finished lately or a note on each landing.
 - Multica gives an issue's finishing time without its timeline.

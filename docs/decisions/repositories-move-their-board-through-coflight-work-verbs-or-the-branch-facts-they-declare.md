@@ -9,8 +9,8 @@ created: 2026-12-05
 
 ## Context
 
-The maintainer decided this on 2026-12-05 and 2026-12-06. A repository that commits and lands with its own git
-procedures publishes from its own tooling, which raised what that tooling needs.
+The maintainer decided this on 2026-12-05, 2026-12-06 and 2026-12-18. A repository that commits and lands with its
+own git procedures publishes from its own tooling, which raised what that tooling needs.
 
 **2026-12-05: reports, waiting and pull requests.**
 
@@ -54,6 +54,10 @@ Withdrawing scope notices and the read position are in
 roadmap items are in
 [roadmaps-stay-in-git-and-coflight-shows-them-on-the-board-as-issues-before-the-work-starts.md](roadmaps-stay-in-git-and-coflight-shows-them-on-the-board-as-issues-before-the-work-starts.md).
 
+**2026-12-18: status comments.** Work that moves back and forth between statuses, as a review round does, leaves a
+comment for each move. Asked whether to cut those comments while no one but their writer followed the issues, the
+maintainer chose "둘 다 보류하고 이유 기록 (권장)".
+
 ## Decision
 
 1. **Coflight's work verbs move a repository's board.** Creating an issue and binding its branch, moving its status as
@@ -94,9 +98,13 @@ roadmap items are in
 | Coflight takes and shows pull request addresses | One more record running beside Multica's pull request links, overlapping them once a link exists |
 | The work in flight reads Multica-linked pull requests | One more call per issue, and nothing to show before a workspace links pull requests |
 | Add `--dry-run` to publishing | Scope notices posted on other issues would have to split into a plan and a write, a large change to publishing's structure |
+| Edit one status comment in place, or leave none when work moves back to a status it left | A status comment does not open with `/note`, so an edited one is routed again and wakes the assigned agent; an edit notifies no one, so a reader misses a new round; and the commit each round was at leaves the issue. Multica notifies only others than a comment's writer ([premises.md](../premises.md#inbox-and-notifications)), so the comments cost little until others follow the issues |
 
 ## What would reopen it
 
 - A repository in a workspace with the GitHub App connected adopts Coflight, and people need pull requests in the
   workspace view.
 - The JSON report alone does not let a repository check what would go out.
+- People other than the one whose sessions write the status comments follow the issues, or runs read an issue's
+  comments as their context, and the comments of work moving back and forth bury what people wrote. Then cutting
+  them is weighed again.
