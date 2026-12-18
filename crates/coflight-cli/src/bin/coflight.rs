@@ -27,10 +27,10 @@ enum Command {
     /// Show the unfinished work of the Multica workspace you are signed in to: first what waits on
     /// a person to decide, each kind with what the person can do (runs that stopped, issues blocked
     /// on no issue, issues whose branch is gone, issues left under a finished roadmap item, roadmap
-    /// items left for a person to close, started roadmap items with no sub-issue under way), then
-    /// each project's roadmap by area, the issues waiting on others, the issues naming the same
-    /// scopes and the issues under way by project, with how many have not started. Prints Markdown,
-    /// or writes it to a Multica doc.
+    /// items left for a person to close, planned roadmap items whose issue ended, started roadmap
+    /// items with no sub-issue under way), then each project's roadmap by area, the issues waiting
+    /// on others, the issues naming the same scopes and the issues under way by project, with how
+    /// many have not started. Prints Markdown, or writes it to a Multica doc.
     WorkInFlight(coflight_cli::WorkInFlightArgs),
     /// Publish what this checkout holds of its issue's work, pushed or not, to the issue as a
     /// snapshot: the scopes the repository's contract names for the paths it changed and the agent

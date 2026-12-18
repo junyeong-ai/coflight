@@ -20,9 +20,9 @@ use coflight_contract::{
     RoadmapItemsError, ScopesCommand,
 };
 use coflight_multica::{
-    Issue, IssueKey, IssueScope, IssueUpdate, LabelId, MetadataValue, Multica, MulticaError,
-    NewIssue, Project, ProjectId, RepositoryIdentity, RunStart, StatusCatalog, StatusCategory,
-    StatusKey, TimelineEntry,
+    Issue, IssueId, IssueKey, IssueScope, IssueUpdate, LabelId, MetadataValue, Multica,
+    MulticaError, NewIssue, Project, ProjectId, RepositoryIdentity, RunStart, StatusCatalog,
+    StatusCategory, StatusKey, TimelineEntry,
 };
 use coflight_process::{Captured, output_within};
 use jiff::Timestamp;
@@ -47,9 +47,14 @@ use coflight_contract::CommitSha;
 pub(crate) const ITEM_KEY: &str = "coflight.roadmap_item";
 /// The metadata key an item issue records its item's refs under, as a JSON array.
 const REFS_KEY: &str = "coflight.roadmap_refs";
-/// The metadata key an item issue records under when its item left the roadmap without the roadmap
-/// saying it was done: answered `dropped`, or `unknown`.
+/// The metadata key an item issue records under when its item left the roadmap and Coflight did
+/// not close the issue on a done answer: the roadmap answered `dropped` or `unknown`, or its answer
+/// would have closed the issue where a person keeps it.
 const LEFT_KEY: &str = "coflight.roadmap_left";
+/// The metadata key a finished item issue records the status its roadmap wants it back in under,
+/// while the roadmap plans its item: people ended the issue, or work that took it over landed, and
+/// only a person can tell whether the item is done or its issue goes back to work.
+pub(crate) const WANTED_KEY: &str = "coflight.roadmap_wants";
 /// The metadata key an item issue records its item's area under.
 pub(crate) const AREA_KEY: &str = "coflight.roadmap_area";
 /// The metadata key an item issue records its item's place in its area under, counted from 1, when
@@ -211,12 +216,17 @@ pub(crate) enum Step {
         sub_issues_open: bool,
     },
     /// Its issue stays where it is though the roadmap's answer would close it, as `told` says. It
-    /// records that the item left when `records_left`, as for an item dropped, and its place in its
-    /// area and what it awaits go, since only an item the roadmap plans has them.
+    /// records that the item left, so that a person is asked to close it, and its place in its area
+    /// and what it awaits go, since only an item the roadmap plans has them.
     Kept {
         issue: Issue,
         told: Told,
-        records_left: bool,
+    },
+    /// The roadmap plans the item, but its issue is finished and stays so, as `told` says. The
+    /// issue records the status the roadmap wants it back in, so that a person is asked about it.
+    Wanted {
+        issue: Issue,
+        told: Told,
     },
     Told(Told),
     Failed(String),
@@ -410,31 +420,7 @@ pub(crate) fn run(
     if asked.dry_run {
         return Ok(Kept::Planned(steps));
     }
-    // Issues are created after every other write, whatever order the roadmap lists its items in:
-    // Multica refuses a second unfinished issue with a title, so an issue this run closes or
-    // renames has to give its title up before an item that takes it over is created.
-    let (creates, others): (Vec<_>, Vec<_>) = steps
-        .into_iter()
-        .enumerate()
-        .partition(|(_, (_, step))| matches!(step, Step::Create(_)));
-    let mut area_labels = AreaLabels::new(multica);
-    let mut written: Vec<_> = others
-        .into_iter()
-        .chain(creates)
-        .map(|(at, (key, step))| {
-            let did = board
-                .apply(&mut reads, &mut area_labels, step, scopes.get(&key))
-                .unwrap_or_else(|error| Did::Failed(error.to_string()));
-            (at, key, did)
-        })
-        .collect();
-    written.sort_by_key(|(at, _, _)| *at);
-    Ok(Kept::Written(
-        written
-            .into_iter()
-            .map(|(_, key, did)| (key, did))
-            .collect(),
-    ))
+    Ok(Kept::Written(board.write(&mut reads, steps, &scopes)))
 }
 
 /// The unfinished item issues among `recording`, by their items' keys.
@@ -636,16 +622,22 @@ impl Board<'_> {
                             reopen: true,
                         },
                         Some(ended) if has_left(&ended) && self.follows_workflow(&ended) => {
-                            Step::Told(Told::Left {
-                                issue: ended.key,
-                                wanted: StatusKey::todo(),
-                                left: Left::Workflow(ended.status),
-                            })
+                            Step::Wanted {
+                                told: Told::Left {
+                                    issue: ended.key.clone(),
+                                    wanted: StatusKey::todo(),
+                                    left: Left::Workflow(ended.status.clone()),
+                                },
+                                issue: ended,
+                            }
                         }
-                        Some(ended) => Step::Told(Told::Ended {
-                            issue: ended.key,
-                            status: ended.status,
-                        }),
+                        Some(ended) => Step::Wanted {
+                            told: Told::Ended {
+                                issue: ended.key.clone(),
+                                status: ended.status.clone(),
+                            },
+                            issue: ended,
+                        },
                         None => Step::Create(item),
                     },
                     [issue] if has_left(issue) => Step::Return {
@@ -729,10 +721,88 @@ impl Board<'_> {
                     wanted: to.clone(),
                     left,
                 },
-                records_left: why.records_left(),
                 issue: issue.clone(),
             }),
         }
+    }
+
+    /// Writes `steps`, each with the planned scopes of its item among `scopes`, and takes back what
+    /// the roadmap no longer wants, saying what each did by its item's key.
+    fn write(
+        &self,
+        reads: &mut Reads<'_>,
+        steps: Vec<(String, Step)>,
+        scopes: &BTreeMap<String, BTreeSet<Scope>>,
+    ) -> Vec<(String, Did)> {
+        // A status wanted is taken back only after a run that answered every item: an item it
+        // could not answer may still want its issue back.
+        let answered = !steps
+            .iter()
+            .any(|(_, step)| matches!(step, Step::Failed(_)));
+        let wanted: BTreeSet<IssueId> = steps
+            .iter()
+            .filter_map(|(_, step)| match step {
+                Step::Wanted { issue, .. } => Some(issue.id.clone()),
+                _ => None,
+            })
+            .collect();
+        // Issues are created after every other write, whatever order the roadmap lists its items
+        // in: Multica refuses a second unfinished issue with a title, so an issue this run closes
+        // or renames has to give its title up before an item that takes it over is created.
+        let (creates, others): (Vec<_>, Vec<_>) = steps
+            .into_iter()
+            .enumerate()
+            .partition(|(_, (_, step))| matches!(step, Step::Create(_)));
+        let mut area_labels = AreaLabels::new(self.multica);
+        let mut written: Vec<_> = others
+            .into_iter()
+            .chain(creates)
+            .map(|(at, (key, step))| {
+                let did = self
+                    .apply(reads, &mut area_labels, step, scopes.get(&key))
+                    .unwrap_or_else(|error| Did::Failed(error.to_string()));
+                (at, key, did)
+            })
+            .collect();
+        written.sort_by_key(|(at, _, _)| *at);
+        let mut written: Vec<(String, Did)> = written
+            .into_iter()
+            .map(|(_, key, did)| (key, did))
+            .collect();
+        if answered {
+            written.extend(self.unwant(&wanted));
+        }
+        written
+    }
+
+    /// Takes back the status a roadmap wanted from each issue of this repository that records one
+    /// while this run wanted none of it: its item left the roadmap, or people brought the issue back
+    /// to work. What could not be taken back is told by the item's key.
+    fn unwant(&self, wanted: &BTreeSet<IssueId>) -> Vec<(String, Did)> {
+        let issues = match self.multica.issues_with_metadata(
+            WANTED_KEY,
+            StatusKey::todo().as_ref(),
+            &self.catalog.all(),
+        ) {
+            Ok(issues) => issues,
+            Err(error) => return vec![(WANTED_KEY.to_owned(), Did::Failed(error.to_string()))],
+        };
+        issues
+            .into_iter()
+            .filter(|issue| {
+                !wanted.contains(&issue.id)
+                    && matches!(issue_branch::recorded_repository(issue), Ok(Some(recorded)) if recorded == self.repository)
+            })
+            .filter_map(|issue| {
+                self.multica
+                    .delete_metadata(&issue.id, WANTED_KEY)
+                    .err()
+                    .map(|error| {
+                        let key = item_key(&issue).map_or_else(|| issue.key.to_string(), str::to_owned);
+                        (key, Did::Failed(error.to_string()))
+                    })
+            })
+            .collect()
     }
 
     /// Whether `issue`'s project follows a workflow of its own, whose statuses Coflight leaves to it.
@@ -933,16 +1003,19 @@ impl Board<'_> {
                 self.unplan(&issue)?;
                 Ok(Did::Noted(issue.key))
             }
-            Step::Kept {
-                issue,
-                told,
-                records_left,
-            } => {
-                if records_left && !has_left(&issue) {
+            Step::Kept { issue, told } => {
+                if !has_left(&issue) {
                     self.multica
                         .set_metadata(&issue.id, LEFT_KEY, &self.now.to_string())?;
                 }
                 self.unplan(&issue)?;
+                Ok(Did::Told(told))
+            }
+            Step::Wanted { issue, told } => {
+                if !wanted_back(&issue) {
+                    self.multica
+                        .set_metadata(&issue.id, WANTED_KEY, StatusKey::todo().as_ref())?;
+                }
                 Ok(Did::Told(told))
             }
             Step::Told(told) => Ok(Did::Told(told)),
@@ -1210,9 +1283,15 @@ pub(crate) fn closing_left_item(
     })
 }
 
-/// Whether `issue` records that its item left the roadmap without being done.
+/// Whether `issue` records that its item left the roadmap and Coflight did not close it on a done
+/// answer ([`LEFT_KEY`]).
 pub(crate) fn has_left(issue: &Issue) -> bool {
     issue.metadata.contains_key(LEFT_KEY)
+}
+
+/// Whether `issue` records that its roadmap wants it back among the unfinished ([`WANTED_KEY`]).
+fn wanted_back(issue: &Issue) -> bool {
+    matches!(issue.metadata.get(WANTED_KEY), Some(MetadataValue::String(status)) if *status == StatusKey::todo().as_ref())
 }
 
 /// The marker a note closing an item's issue ends with, naming the status it moves the issue to.
@@ -1555,7 +1634,9 @@ impl fmt::Display for Planning<'_> {
                 "the roadmap no longer plans it and cannot tell whether it was done or dropped: would note on {} that people close it.",
                 issue.key
             ),
-            Step::Kept { told, .. } | Step::Told(told) => write!(f, "{told}"),
+            Step::Kept { told, .. } | Step::Wanted { told, .. } | Step::Told(told) => {
+                write!(f, "{told}")
+            }
             Step::Failed(error) => write!(f, "failed: {error}"),
         }
     }
@@ -2245,11 +2326,12 @@ mod tests {
         };
         let status = |status: &str| Some(status.to_owned());
         let accounts = || Some("Accounts".to_owned());
-        // Only the item said done is not marked left, so the summary by area counts it until closed.
+        // The item said done is marked left too: a person keeps its issue, so a person is asked to
+        // close it rather than the summary by area counting it as planned.
         assert_eq!(
             [recorded(20), recorded(21), recorded(22)],
             [
-                (status("backlog"), accounts(), None, None, false),
+                (status("backlog"), accounts(), None, None, true),
                 (status("backlog"), accounts(), None, None, true),
                 (status("todo"), accounts(), None, None, true)
             ]
@@ -2332,6 +2414,52 @@ mod tests {
             "`sign-in`: the roadmap plans it, but APP-20 is `done`, so no other issue is created: move APP-20 back, or take the item off the roadmap.\n"
         );
         assert_eq!(board.read(22, "key"), None);
+
+        // The issue records once that the roadmap wants it back, until that no longer holds: a
+        // person brings it back to work, or the item leaves the roadmap.
+        let wants = || board.read(20, "meta-coflight.roadmap_wants");
+        assert_eq!(wants(), Some("todo".to_owned()));
+        let writes = board.writes();
+        said(&board);
+        assert_eq!(board.writes(), writes);
+        let status = board.root.path().join("issues/issue-20/status");
+        fs::write(&status, "todo").unwrap();
+        said(&board);
+        assert_eq!(wants(), None);
+        fs::write(&status, "done").unwrap();
+        said(&board);
+        assert_eq!(wants(), Some("todo".to_owned()));
+        items(&board, &json!([]));
+        said(&board);
+        assert_eq!(wants(), None);
+    }
+
+    #[test]
+    fn a_run_that_could_not_answer_an_item_takes_back_no_status_it_wanted() {
+        let board = Board::new();
+        declared(&board);
+        items(&board, &json!([planned("sign-in", "Sign-in")]));
+        said(&board);
+        fs::write(board.root.path().join("issues/issue-20/status"), "done").unwrap();
+        said(&board);
+        let wants = || board.read(20, "meta-coflight.roadmap_wants");
+        assert_eq!(wants(), Some("todo".to_owned()));
+
+        // The item leaves the roadmap while two unfinished issues keep another, which fails.
+        for number in [7, 8] {
+            board.issue(number, "todo", None);
+            let issue = board.root.path().join(format!("issues/issue-{number}"));
+            fs::write(issue.join("meta-coflight.roadmap_item"), "reset").unwrap();
+            fs::write(
+                issue.join("meta-coflight.repository"),
+                board.git.repository().unwrap().as_str(),
+            )
+            .unwrap();
+        }
+        items(&board, &json!([planned("reset", "Reset")]));
+        let told = said(&board);
+        assert!(told.contains("several unfinished issues keep it"), "{told}");
+        assert_eq!(wants(), Some("todo".to_owned()));
     }
 
     #[test]

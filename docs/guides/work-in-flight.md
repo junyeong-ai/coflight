@@ -34,7 +34,8 @@ The output is in Korean, as everything Coflight posts is, in this order:
 | Waiting on no blocker (`차단 이슈 없이 기다리는 이슈`) | Issues in `blocked` with no unfinished blocker, and their latest comment. Like a `coflight work wait` with only a reason and no `--on`, no issue finishing frees them |
 | Issues whose branch is gone (`branch를 찾을 수 없는 이슈`) | Issues whose branch the repository's branch facts told about before and now cannot, while neither the checkout that ran `coflight branches` nor the remote holds it, and since when. Close the issue if its work is over, or move its record to the branch the work went on with `coflight work start --issue <key> --rebind` there |
 | Issues left under a finished item (`끝난 로드맵 항목 아래에 남은 이슈`) | Unfinished issues right under an item issue that is done or cancelled, with that item, as when the roadmap gave an item up while work under it waited. Close the issue if its work is over too, or move it with `multica issue update <issue> --parent <item issue>` to the item it goes on under. What such an issue waits on is not listed as waiting on no blocker |
-| Roadmap items for a person to close (`로드맵에서 빠져 사람이 닫을 항목`) | Item issues the roadmap no longer plans and which have no unfinished sub-issue, left open by Coflight because it cannot tell whether they were done or dropped, or because a person keeps a dropped one in `backlog` or in a status of its project's own workflow. Sub-issues outside the gathered projects are not seen |
+| Roadmap items for a person to close (`로드맵에서 빠져 사람이 닫을 항목`) | Item issues the roadmap no longer plans and which have no unfinished sub-issue, with their status, left open by Coflight because the roadmap cannot tell whether they were done or dropped, or because a person keeps one in `backlog` or in a status of its project's own workflow. Sub-issues outside the gathered projects are not seen |
+| Planned items whose issue ended (`계획에 남았는데 이슈가 끝난 로드맵 항목`) | Finished item issues whose roadmap still plans the item, as `coflight roadmap` last found them: people ended the issue, or the work that took it over landed. Reopen it if work remains, or take the item off the roadmap; the next `coflight roadmap` stops listing it either way, so it shows only where `coflight roadmap` runs, such as on a schedule |
 | Items with no sub-issue under way (`진행 중인 하위 이슈가 없는 로드맵 항목`) | Started item issues the roadmap still plans, with no branch of their own, no sub-issue under way and nothing the roadmap names as awaited, with their area and how many of their sub-issues have not started. The item may be done, its next work may be there to start, or it may wait on something the roadmap does not say; whoever keeps the roadmap says which |
 
 An issue left under a finished item is asked about there alone, since whether its work goes on at all
@@ -49,8 +50,7 @@ they are not counted among what waits on a person. Whose scope it is stays undec
 ### The roadmap by area
 
 It sums up the unfinished item issues, by the area each records, those with none last as "영역 없음". An
-item the roadmap dropped, or stopped listing without saying it was done, is not counted; one it says was
-done counts until its issue is closed.
+item the roadmap no longer plans is not counted.
 
 - Per area, how many are under way, started with no sub-issue under way (`진행 중인 하위 이슈 없음`),
   waiting (`기다림`) and not started, and, when the roadmap is ordered, the next item (`다음 항목`):

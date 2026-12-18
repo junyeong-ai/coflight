@@ -62,9 +62,9 @@ needed. The maintainer had Coflight tell people of it.
    work's issue. When several share it, each branch gets a sub-issue under the item issue. Either way, comments made
    before the work started reach it.
 4. **A status a person moved on the board is not moved back.** Coflight says so when it disagrees with git. An item
-   issue's title and description follow the source until it records a branch. One exception: an item that left the
-   roadmap undone and comes back under its key reopens its closed issue, so the item's comments and history do not
-   split into a new issue.
+   issue's title and description follow the source until it records a branch. One exception: an item that comes back
+   under its key reopens its closed issue, unless Coflight closed that issue on a done answer, so the item's comments
+   and history do not split into a new issue.
 5. **The repository answers for every item Coflight tracks:** done, dropped, or unknown. If an answer is missing,
    Coflight writes nothing. Coflight closes an item issue only on a done or dropped answer, or on an unknown answer
    once every sub-issue the work was split into is finished. One defect in the command must not close the board's work
@@ -89,6 +89,9 @@ needed. The maintainer had Coflight tell people of it.
   yet. If that key comes back, the issue reopens.
 - Without a reason from the roadmap, the closing note says only that the item was done or dropped. What fills the
   reason is the repository's choice.
+- What the roadmap leaves to a person shows among what waits on a person in the work in flight once
+  `coflight roadmap` has run: an item issue it no longer plans that Coflight did not close, and the finished issue of
+  an item it still plans.
 
 ## Alternatives
 

@@ -247,9 +247,11 @@ coflight roadmap
   whose item `awaits` something records what. All three follow the roadmap even after a branch takes the
   item issue over. The description lists what the item awaits first, under `Waiting for`.
 - An item issue a person keeps open, in `backlog` or in a status of its project's own workflow, after the
-  roadmap says the item was done or dropped gives up its place and what it awaits. One kept after `done`
-  still counts in [the summary by area](work-in-flight.md#the-roadmap-by-area) until a person closes it;
-  one kept after `dropped` does not.
+  roadmap says the item was done or dropped gives up its place and what it awaits, and the
+  [work in flight](work-in-flight.md#what-waits-on-a-person) lists it for a person to close.
+- An item the roadmap plans whose issue is finished, because people ended it or the work that took it
+  over landed, gets no other issue. The work in flight lists the issue until a person reopens it or the
+  roadmap stops planning the item.
 - An item the roadmap answers `unknown` for: Coflight closes its issue once the sub-issues the work was
   split into are all finished; otherwise it comments once, asking a person to close it, `done` when
   finished and `cancelled` when given up.

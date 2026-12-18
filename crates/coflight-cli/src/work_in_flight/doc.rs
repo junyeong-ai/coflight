@@ -13,8 +13,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::{
-    Area, Decisions, Group, Grouping, ItemAbove, Listed, Projects, Recorded, RoadmapByArea, Runs,
-    SHOWN, StartedItem, Tracked, WorkInFlight,
+    Area, Decisions, EndedItem, Group, Grouping, ItemAbove, Listed, Projects, Recorded,
+    RoadmapByArea, Runs, SHOWN, StartedItem, Tracked, WorkInFlight,
 };
 use crate::planned_scopes::Planned;
 use crate::roadmap::{self, Awaited};
@@ -278,20 +278,38 @@ fn about_work(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Times
     );
 }
 
-/// What waits on a person about roadmap items: those the roadmap left without saying how they ended,
-/// and those it plans under which nothing is under way or awaited.
+/// What waits on a person about roadmap items: those the roadmap left whose issues Coflight did not
+/// close, those it plans whose issues ended, and those it plans under which nothing is under way or
+/// awaited.
 fn about_items(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Timestamp) -> String) {
     explained_table(
         body,
         "### 로드맵에서 빠져 사람이 닫을 항목",
-        "로드맵이 더는 계획하지 않지만, 끝냈는지 그만뒀는지는 말하지 않았습니다. 끝냈으면 `done`, \
-         그만뒀으면 `cancelled`로 옮겨 주세요.",
-        &["이슈", "프로젝트"],
+        "로드맵이 더는 계획하지 않는데 Coflight가 닫지 않은 항목입니다. 로드맵이 끝냈는지 그만뒀는지 \
+         말하지 않았거나, 사람이 둔 상태에 있어 옮기지 않았습니다. 끝냈으면 `done`, 그만뒀으면 \
+         `cancelled`로 옮겨 주세요.",
+        &["이슈", "프로젝트", "상태"],
         &decisions.departed,
         |entry| {
             vec![
                 issue_cell(&entry.tracked.issue),
                 group_cell(&entry.group.grouping),
+                format!("`{}`", entry.tracked.issue.status),
+            ]
+        },
+    );
+    explained_table(
+        body,
+        "### 계획에 남았는데 이슈가 끝난 로드맵 항목",
+        "로드맵은 아직 이 항목을 계획하는데 이슈는 끝났습니다. 항목이 끝났으면 로드맵에서 빼고, 남은 \
+         일이 있으면 이슈를 다시 열어 주세요.",
+        &["항목", "프로젝트", "상태"],
+        decisions.ended_items,
+        |ended: &EndedItem| {
+            vec![
+                issue_cell(&ended.issue),
+                group_cell(&ended.grouping),
+                format!("`{}`", ended.issue.status),
             ]
         },
     );
@@ -568,13 +586,13 @@ fn digest_in(content: &str) -> Option<&str> {
 
 /// A table of `entries` under `heading` and the paragraph `explanation`, which says what the table
 /// holds or what to do about it, or nothing when there are none.
-fn explained_table<T>(
+fn explained_table<E>(
     body: &mut String,
     heading: &str,
     explanation: &str,
     columns: &[&str],
-    entries: &[Listed<'_, T>],
-    row: impl Fn(&Listed<'_, T>) -> Vec<String>,
+    entries: &[E],
+    row: impl Fn(&E) -> Vec<String>,
 ) {
     if entries.is_empty() {
         return;
@@ -1266,6 +1284,50 @@ mod tests {
                 && left.contains("| [APP-2](mention://issue/issue-2) Work 2 | App | `in_progress` | 없음 | [APP-11](mention://issue/issue-11) (`done`) |")
                 && rows_in(left) == 2
                 && !shown.contains("Work 11"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_doc_asks_a_person_about_an_item_issue_that_ended_while_its_roadmap_plans_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [], "has_more": false}),
+        );
+        let ended = |number: u32, project: &str, status: &str| {
+            let mut ended = issue(number, Some(project), status, 0);
+            ended["metadata"] = json!({
+                "coflight.roadmap_item": format!("item-{number}"),
+                "coflight.roadmap_wants": "todo",
+            });
+            ended
+        };
+        // An issue that keeps no item, and one in a project not gathered, are not asked about.
+        let mut no_item = issue(4, Some("p-app"), "done", 0);
+        no_item["metadata"] = json!({"coflight.roadmap_wants": "todo"});
+        write_json(
+            root,
+            "wanted.json",
+            &json!({"issues": [ended(2, "p-app", "done"), ended(3, "p-other", "done"), ended(1, "p-app", "cancelled"), no_item], "has_more": false}),
+        );
+
+        let work = super::super::gather(&multica, app(&multica)).unwrap();
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = render(&work, &viewer, &TimeZone::UTC);
+
+        let ended = section(&shown, "### 계획에 남았는데 이슈가 끝난 로드맵 항목");
+        assert!(
+            shown.contains("- 사람이 정할 일 2건.")
+                && ended.contains("남은 일이 있으면 이슈를 다시 열어 주세요.")
+                && ended
+                    .contains("| [APP-1](mention://issue/issue-1) Work 1 | App | `cancelled` |")
+                && ended.find("| [APP-1](mention://issue/issue-1) Work 1 | App | `cancelled` |")
+                    < ended.find("| [APP-2](mention://issue/issue-2) Work 2 | App | `done` |")
+                && rows_in(ended) == 2,
             "{shown}"
         );
     }

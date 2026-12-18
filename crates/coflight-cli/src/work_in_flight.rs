@@ -1,7 +1,8 @@
 //! The work in flight of a workspace: the unfinished issues of the projects asked for, each with its
 //! blockers, what its checkout published, the finished roadmap item it is left under and its last run
 //! when an agent or a squad has it, and for those under way when their timeline last recorded
-//! something, what among them waits on a person to decide, and each project's roadmap by area.
+//! something, what among them waits on a person to decide, with the finished issues of items their
+//! roadmaps still plan, and each project's roadmap by area.
 //! Gathered when asked from Multica alone, the issues under way first; nothing is kept between
 //! gatherings.
 
@@ -63,6 +64,18 @@ pub(crate) struct WorkInFlight {
     pub(crate) projects: Projects,
     /// The unfinished issues, by project.
     pub(crate) groups: Vec<Group>,
+    /// The finished issues of roadmap items their roadmaps still plan, as `coflight roadmap`
+    /// recorded them, by number.
+    pub(crate) ended_items: Vec<EndedItem>,
+}
+
+/// A finished issue of a roadmap item its roadmap still plans, which `coflight roadmap` recorded as
+/// wanted back ([`roadmap::WANTED_KEY`]): only a person can tell whether the item is done or its
+/// issue goes back to work.
+#[derive(Debug)]
+pub(crate) struct EndedItem {
+    pub(crate) issue: Issue,
+    pub(crate) grouping: Grouping,
 }
 
 /// The unfinished issues of one project, or of none.
@@ -175,6 +188,7 @@ pub(crate) fn gather(multica: &Multica, projects: Projects) -> Result<WorkInFlig
     };
     let names = Names::read(multica)?;
     let items_above = items_above(multica, &catalog, &issues);
+    let ended_items = ended_items(multica, &catalog, &projects, &listed)?;
     let mut tracked: Vec<Tracked> = issues
         .into_iter()
         .map(|issue| {
@@ -210,7 +224,49 @@ pub(crate) fn gather(multica: &Multica, projects: Projects) -> Result<WorkInFlig
         at,
         projects,
         groups: group(tracked, listed),
+        ended_items,
     })
+}
+
+/// The finished item issues of `projects` that `coflight roadmap` recorded as wanted back, with
+/// their projects among `listed`.
+fn ended_items(
+    multica: &Multica,
+    catalog: &StatusCatalog,
+    projects: &Projects,
+    listed: &[Project],
+) -> Result<Vec<EndedItem>, MulticaError> {
+    let unfinished = catalog.unfinished();
+    let finished: Vec<StatusKey> = catalog
+        .all()
+        .into_iter()
+        .filter(|status| !unfinished.contains(status))
+        .collect();
+    let mut ended: Vec<EndedItem> = multica
+        .issues_with_metadata(roadmap::WANTED_KEY, StatusKey::todo().as_ref(), &finished)?
+        .into_iter()
+        .filter(|issue| {
+            roadmap::item_key(issue).is_some()
+                && match projects {
+                    Projects::All => true,
+                    Projects::Named(named) => named
+                        .iter()
+                        .any(|project| issue.project.as_ref() == Some(&project.id)),
+                }
+        })
+        .map(|issue| EndedItem {
+            grouping: match &issue.project {
+                None => Grouping::NoProject,
+                Some(id) => listed.iter().find(|project| project.id == *id).map_or_else(
+                    || Grouping::Unlisted(id.clone()),
+                    |project| Grouping::Project(project.clone()),
+                ),
+            },
+            issue,
+        })
+        .collect();
+    ended.sort_by_key(|ended| ended.issue.number);
+    Ok(ended)
 }
 
 /// Whether `issue`'s work is under way, as [`Tracked::under_way`] says.
@@ -580,6 +636,7 @@ impl WorkInFlight {
             absent: self.absent(),
             left_under_finished: self.left_under_finished(),
             departed: self.departed(),
+            ended_items: &self.ended_items,
             nothing_under_way: self.nothing_under_way(),
         }
     }
@@ -711,6 +768,7 @@ pub(crate) struct Decisions<'a> {
     pub(crate) absent: Vec<Listed<'a, Absent>>,
     pub(crate) left_under_finished: Vec<Listed<'a, &'a Issue>>,
     pub(crate) departed: Vec<Listed<'a, ()>>,
+    pub(crate) ended_items: &'a [EndedItem],
     /// With how many sub-issues of each have not started.
     pub(crate) nothing_under_way: Vec<Listed<'a, usize>>,
 }
@@ -722,6 +780,7 @@ impl Decisions<'_> {
             + self.absent.len()
             + self.left_under_finished.len()
             + self.departed.len()
+            + self.ended_items.len()
             + self.nothing_under_way.len()
     }
 }
@@ -852,7 +911,8 @@ pub(crate) mod tests {
     use super::*;
 
     /// A `multica` that answers from the JSON files beside it and logs each call's first two words
-    /// to `calls`: `issues.json` for every issue list, `<id>.json` for an issue, `timeline-<id>.json`
+    /// to `calls`: `issues.json` for every issue list but one by metadata, which `wanted.json`
+    /// answers, or none when it is not there, `<id>.json` for an issue, `timeline-<id>.json`
     /// and `runs-<id>.json` for its timeline and runs, `projects.json` for the project list,
     /// `doc.json` for a doc. An issue with no file is not found. It keeps a doc it is given in
     /// `doc.md`, and the arguments of a doc create and update in `create-args` and `update-args`.
@@ -861,7 +921,11 @@ here=$(dirname "$0")
 echo "$1 $2" >> "$here/calls"
 case "$1 $2" in
   "project list") cat "$here/projects.json" ;;
-  "issue list") cat "$here/issues.json" ;;
+  "issue list")
+    case "$*" in
+      *--metadata*) cat "$here/wanted.json" 2>/dev/null || printf '{"issues": [], "has_more": false}' ;;
+      *) cat "$here/issues.json" ;;
+    esac ;;
   "issue get") cat "$here/$3.json" 2>/dev/null || exit 4 ;;
   "issue timeline") cat "$here/timeline-$3.json" 2>/dev/null || printf '[]' ;;
   "issue runs") cat "$here/runs-$3.json" 2>/dev/null || printf '[]' ;;
