@@ -6,7 +6,7 @@ sets what lies at the center.
 
 ## Board text in English and Korean
 
-Comes first.
+Comes first. Text in one language keeps every team that reads another from adopting Coflight.
 
 Decided on 2026-12-11. The person said:
 
@@ -32,4 +32,8 @@ What this means:
   `crates/coflight-cli/src/scope_notice.rs`, which always writes "이" after an issue key, wrong for a key
   such as `APP-12`.
 - Overriding a catalog from configuration is not built now. The Fluent format keeps it a small later step.
+- A repository whose board is read in Korean declares `language = "ko"` before it takes the release, since the default
+  is English.
+- To settle when it starts: a work-in-flight doc may gather several repositories, and is rewritten where there is no
+  checkout, so no `coflight.toml` says its language. Proposed: the doc is made in a language and keeps it.
 - Scale: about 134 lines of product text in 10 files, and 92 lines of tests.

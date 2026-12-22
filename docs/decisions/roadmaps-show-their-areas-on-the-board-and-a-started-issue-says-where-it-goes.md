@@ -30,6 +30,13 @@ Three questions followed:
 On 2026-12-18 the maintainer weighed a view of the work finished lately again, while no one outside the sessions read
 the board, and chose "둘 다 보류하고 이유 기록 (권장)".
 
+On 2026-12-22 the maintainer had the doc tell work from plan. An item stays started from its first piece of work until
+the roadmap drops it, so at any time most started items have nobody on them. Counted as issues under way, and each
+listed for a person to settle, they read as work, hid the few things only a person ends, and left an area whose work
+sits under no item looking still. The maintainer said:
+
+> 우리는 범용도구로서 가치가 있어야돼 특정 요구사항이나 저장소에 너무 특화되거나 의존적이지 않도록 한번더 심층 분석하고 최종 작업 계획해
+
 ## Decision
 
 1. **A roadmap item may name its area, and a roadmap may say its order is the order work takes them.**
@@ -38,9 +45,12 @@ the board, and chose "둘 다 보류하고 이유 기록 (권장)".
 2. **An area shows as a workspace label of the same name** on the item's issue and its unfinished
    sub-issues, and on an issue `coflight work start --parent` starts. Coflight creates a missing label
    and never deletes, renames or recolours one.
-3. **The work-in-flight doc sums up each project's roadmap by area:** the items under way, waiting and
-   not started, the next item where the roadmap is ordered, the started items with their unfinished
-   sub-issues, and how many issues recording a branch sit under no item.
+3. **The work-in-flight doc sums up each project's roadmap by area:** the items under way, waiting,
+   started with nothing under way and not started, the next item where the roadmap is ordered, how much
+   work sits under no item, and each item started or waiting with all it awaits.
+   - An item nobody has and no branch carries is plan, not work. It shows in the roadmap alone, and one
+     that rests between its pieces of work is asked of nobody.
+   - One somebody has is work with or without a branch, since people work on items no branch carries.
 4. **`coflight work start` creates an issue only when told where it goes:** `--parent <item>`, or
    `--no-parent` for work under no item the board shows. The flag names the one fact Coflight records,
    that the issue has no parent, since work under a row a repository keeps off the board is roadmap
@@ -64,6 +74,8 @@ the board, and chose "둘 다 보류하고 이유 기록 (권장)".
 | A note on the item when a sub-issue lands | The item already lists its sub-issues, and its closing note gives the reason |
 | Items finished this week | A finished issue says its work landed on the base branch, not that its users have it, so the view would be read as what shipped; work under no item would show under no area; and Multica gives no finishing time but the timeline, and `updated_at` moves on any write, so each pass would read every finished issue's timeline |
 | An area for work under no item, from its scopes or branch name | Only the repository knows it, and reading either would guess |
+| An area given to `coflight work start` for work under no item | One change often reaches several areas, so each start would guess one, and a repository with no areas gains nothing |
+| Ask a person about each started item with nothing under way | It is a plan's ordinary state, so the list grows with the roadmap, and what is out of order is passed over in it |
 | Coflight reads the area from each title's prefix | Ties Coflight to a title grammar, and leaves the name in two places |
 | `--outside-roadmap` for work under no item | Misreads work under a row a repository keeps off the board |
 

@@ -258,8 +258,8 @@ coflight roadmap
 - Closing an item issue, Coflight leaves one comment opening with `/note` saying why, with the roadmap's
   `reason` line when it gives one. The same holds when a work verb closes it after its last sub-issue.
 - While the roadmap still plans an item, its issue stays in progress even when all its sub-issues are
-  finished. [Work in flight](work-in-flight.md) says what the item awaits, or, when the roadmap names
-  nothing, that no sub-issue of it is in progress.
+  finished. [Work in flight](work-in-flight.md#the-roadmap-by-area) says what the item awaits, or, when the
+  roadmap names nothing, that no sub-issue of it is in progress.
 - Coflight does not reopen an issue it closed on a `done` answer, nor one a person closed on the board. To
   reopen one, move it to an unfinished status.
 - An item titled like another unfinished item issue fails, because Multica creates no such issue: rename it

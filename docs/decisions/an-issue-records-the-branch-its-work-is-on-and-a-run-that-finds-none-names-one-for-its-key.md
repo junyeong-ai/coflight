@@ -75,3 +75,5 @@ and answers in
 
 - Multica records an issue's branch itself and tells runs. Then Coflight reads that record.
 - Refusals because several issues record the same branch become frequent.
+- Work keeps leaving the board because its branch was renamed and nobody ran `coflight work start --issue <key>
+  --rebind`.
