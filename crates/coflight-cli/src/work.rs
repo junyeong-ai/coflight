@@ -1435,75 +1435,102 @@ pub(crate) mod tests {
     /// `issues/<id>`, each holding its `key`, `number`, `title`, `status` and, when it has them,
     /// `description`, `project`, `blocked-by` (a key to a line), `pr-auto-complete`, `assignee` (a
     /// member's user id) or `assignee-agent` (an agent's id) and its metadata as `meta-<key>`, a
-    /// string unless `numeric-<key>` marks it a number. A listing filters them by the
-    /// statuses, project and metadata it names, and `issue children` lists those whose `parent` is the
-    /// issue. A comment is saved as the issue's `comment-<n>`
-    /// unless its idempotency key was given before, and refused once while `refuse-comment` is there. A status move and a saved comment are the issue's timeline, in the order they came. Each call is appended to `calls`; each metadata
+    /// string unless `numeric-<key>` marks it a number. A listing filters them by the statuses,
+    /// project and metadata it names, and `issue children` lists those whose `parent` is the issue.
+    /// A comment is saved as the issue's `comment-<n>` unless its idempotency key was given before,
+    /// and refused once while `refuse-comment` is there. A status move and a saved comment are the
+    /// issue's timeline, in the order they came. Each call is appended to `calls`; each metadata
     /// write and status move to `writes`, and a status move that would start a run is refused, as is
-    /// the next one while `refuse-status` is there. While
-    /// `refuse-metadata` is there, the next metadata write is refused; while `drop-create-answer` is,
-    /// the next issue is created but its answer lost. As Multica does, it creates no issue while an
-    /// unfinished one of the same project and parent has the same title, nor one from an empty
-    /// description.
+    /// the next one while `refuse-status` is there. While `refuse-metadata` is there, the next
+    /// metadata write is refused; while `drop-create-answer` is, the next issue is created but its
+    /// answer lost. As Multica does, it creates no issue while an unfinished one of the same project
+    /// and parent has the same title, nor one from an empty description.
     /// When `race` names an issue, the first branch recorded is recorded for that issue at the same
     /// moment, as another checkout claiming it would. The workspace's labels are the files
     /// `labels/<id>`, each holding its name, and an issue's `labels` holds the ids on it, a line
     /// each. A label is created unless one has its name, and refused once while `refuse-label` is
     /// there; while `race-label` is, the next one is created by another at the same moment and its
     /// create refused. Creating, putting on and taking off a label are writes.
-    const FAKE_MULTICA: &str = r#"#!/bin/sh
-dir="$(dirname "$0")"
-echo "$*" >> "$dir/calls"
-esc() { sed 's/\\/\\\\/g; s/"/\\"/g' "$1" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'; }
+    const FAKE_MULTICA: &str = r#"#!/bin/bash
+dir="${0%/*}"
+printf '%s\n' "$*" >> "$dir/calls"
+newline=$'\n' quote='"' backslash='\'
+# These read the board with builtins alone: a listing reads each field of each issue, and a process
+# for each would take most of a test's time.
+#
+# Sets `text` to standard input, without the newlines it ends with.
+read_all() {
+  text=''
+  IFS= read -r -d '' text
+  while [ "${text%"$newline"}" != "$text" ]; do text="${text%"$newline"}"; done
+}
+# Sets `text` to what the file holds, or to nothing, failing, when there is no file.
+slurp() { text=''; [ -f "$1" ] && read_all < "$1"; }
+holds() { slurp "$1"; [ "$text" = "$2" ]; }
+# `slurp`, as the inside of a JSON string.
+slurp_json() {
+  slurp "$1" || return 1
+  text=${text//"$backslash"/"$backslash$backslash"}
+  text=${text//"$quote"/"$backslash$quote"}
+  text=${text//"$newline"/"${backslash}n"}
+}
+# A field that is null when there is no file.
+field() {
+  if slurp_json "$2"; then printf '"%s": "%s", ' "$1" "$text"; else printf '"%s": null, ' "$1"; fi
+}
 meta() {
-  sep=''
-  printf '{'
+  local sep='' file field
   for file in "$1"/meta-*; do
-    [ -f "$file" ] || continue
+    slurp_json "$file" || continue
     field="${file##*/meta-}"
-    if [ -f "$1/numeric-$field" ]; then
-      printf '%s"%s": %s' "$sep" "$field" "$(cat "$file")"
-    else
-      printf '%s"%s": "%s"' "$sep" "$field" "$(esc "$file")"
-    fi
+    [ -f "$1/numeric-$field" ] || text="$quote$text$quote"
+    printf '%s"%s": %s' "$sep" "$field" "$text"
     sep=', '
   done
-  printf '}'
 }
 blockers() {
-  sep=''
-  printf '['
+  local sep='' key
   [ -f "$1/blocked-by" ] && while read -r key; do
     printf '%s{"id": "id-%s", "identifier": "%s", "closed": false}' "$sep" "$key" "$key"
     sep=', '
   done < "$1/blocked-by"
-  printf ']'
 }
 labelled() {
-  sep=''
-  printf '['
+  local sep='' label
   [ -f "$1/labels" ] && while read -r label; do
-    printf '%s{"id": "%s", "name": "%s"}' "$sep" "$label" "$(esc "$dir/labels/$label")"
+    slurp_json "$dir/labels/$label"
+    printf '%s{"id": "%s", "name": "%s"}' "$sep" "$label" "$text"
     sep=', '
   done < "$1/labels"
-  printf ']'
 }
 json() {
-  description=null; [ -f "$1/description" ] && description="\"$(esc "$1/description")\""
-  project=null; [ -f "$1/project" ] && project="\"$(cat "$1/project")\""
-  assignee='"assignee_type": null, "assignee_id": null'
-  [ -f "$1/assignee" ] && assignee="\"assignee_type\": \"member\", \"assignee_id\": \"$(cat "$1/assignee")\""
-  [ -f "$1/assignee-agent" ] && assignee="\"assignee_type\": \"agent\", \"assignee_id\": \"$(cat "$1/assignee-agent")\""
-  parent=null; [ -f "$1/parent" ] && parent="\"$(cat "$1/parent")\""
-  printf '{"id": "%s", "identifier": "%s", "number": %s, "title": "%s", "description": %s, "status": "%s", "project_id": %s, "parent_issue_id": %s, %s, "metadata": %s, "blocked_by": %s, "labels": %s}' \
-    "${1##*/}" "$(cat "$1/key")" "$(cat "$1/number")" "$(esc "$1/title")" "$description" "$(cat "$1/status")" "$project" "$parent" "$assignee" "$(meta "$1")" "$(blockers "$1")" "$(labelled "$1")"
+  slurp "$1/number"
+  printf '{"id": "%s", "number": %s, ' "${1##*/}" "$text"
+  field identifier "$1/key"
+  field title "$1/title"
+  field description "$1/description"
+  field status "$1/status"
+  field project_id "$1/project"
+  field parent_issue_id "$1/parent"
+  if [ -f "$1/assignee-agent" ]; then
+    printf '"assignee_type": "agent", '; field assignee_id "$1/assignee-agent"
+  elif [ -f "$1/assignee" ]; then
+    printf '"assignee_type": "member", '; field assignee_id "$1/assignee"
+  else
+    printf '"assignee_type": null, "assignee_id": null, '
+  fi
+  printf '"metadata": {'; meta "$1"
+  printf '}, "blocked_by": ['; blockers "$1"
+  printf '], "labels": ['; labelled "$1"
+  printf ']}'
 }
+# Sets `i` to the issue's folder.
 find_issue() {
   for i in "$dir"/issues/*; do
-    if [ "${i##*/}" = "$1" ] || [ "$(cat "$i/key")" = "$1" ]; then echo "$i"; return 0; fi
+    if [ "${i##*/}" = "$1" ] || holds "$i/key" "$1"; then return 0; fi
   done
   echo "no issue $1" >&2
-  return 1
+  exit 1
 }
 case "$1 $2" in
   "issue list")
@@ -1514,8 +1541,8 @@ case "$1 $2" in
         --status) statuses=",$2,"; shift 2 ;;
         --project) project="$2"; shift 2 ;;
         --metadata)
-          pair="$(printf '%s' "$2" | sed 's/^"//; s/"$//; s/""/"/g')"
-          key="${pair%%=*}"; value="${pair#*=}"; value="${value#\"}"; value="${value%\"}"
+          pair=${2#"$quote"} pair=${pair%"$quote"} pair=${pair//"$quote$quote"/"$quote"}
+          key="${pair%%=*}"; value=${pair#*=} value=${value#"$quote"} value=${value%"$quote"}
           shift 2 ;;
         *) shift ;;
       esac
@@ -1524,20 +1551,21 @@ case "$1 $2" in
     printf '{"issues": ['
     for i in "$dir"/issues/*; do
       [ -d "$i" ] || continue
-      case "$statuses" in *",$(cat "$i/status"),"*) ;; *) continue ;; esac
-      [ -z "$project" ] || [ "$(cat "$i/project" 2>/dev/null)" = "$project" ] || continue
-      [ -z "$key" ] || [ "$(cat "$i/meta-$key" 2>/dev/null)" = "$value" ] || continue
-      printf '%s%s' "$sep" "$(json "$i")"
+      slurp "$i/status"
+      case "$statuses" in *",$text,"*) ;; *) continue ;; esac
+      [ -z "$project" ] || holds "$i/project" "$project" || continue
+      [ -z "$key" ] || holds "$i/meta-$key" "$value" || continue
+      printf '%s' "$sep"; json "$i"
       sep=', '
     done
     printf '], "has_more": false}' ;;
-  "issue get") i="$(find_issue "$3")" || exit 1; json "$i" ;;
+  "issue get") find_issue "$3"; json "$i" ;;
   "issue children")
     sep=''
     printf '{"stages": [], "unstaged": ['
     for i in "$dir"/issues/*; do
-      [ -d "$i" ] && [ "$(cat "$i/parent" 2>/dev/null)" = "$3" ] || continue
-      printf '%s%s' "$sep" "$(json "$i")"
+      holds "$i/parent" "$3" || continue
+      printf '%s' "$sep"; json "$i"
       sep=', '
     done
     printf ']}' ;;
@@ -1552,20 +1580,21 @@ case "$1 $2" in
       esac
       case "$arg" in
         --description-stdin)
-          description="$(cat)"
+          read_all; description="$text"
           [ -n "$description" ] || { echo "stdin content for --description-stdin is empty" >&2; exit 1; } ;;
       esac
       previous="$arg"
     done
     for i in "$dir"/issues/*; do
       [ -d "$i" ] || continue
-      case "$(cat "$i/status")" in done|cancelled) continue ;; esac
-      [ "$(cat "$i/title")" = "$title" ] && [ "$(cat "$i/project" 2>/dev/null)" = "$project" ] \
-        && [ "$(cat "$i/parent" 2>/dev/null)" = "$parent" ] || continue
+      slurp "$i/status"
+      case "$text" in done|cancelled) continue ;; esac
+      holds "$i/title" "$title" && holds "$i/project" "$project" && holds "$i/parent" "$parent" || continue
       echo "Active duplicate issue exists: $(cat "$i/key") $title (status: $(cat "$i/status")). Set allow_duplicate=true or use --allow-duplicate to create another." >&2
       exit 1
     done
-    n="$(cat "$dir/next" 2>/dev/null || echo 20)"
+    slurp "$dir/next" || text=20
+    n="$text"
     echo $((n + 1)) > "$dir/next"
     i="$dir/issues/issue-$n"
     mkdir -p "$i"
@@ -1590,7 +1619,7 @@ case "$1 $2" in
     fi
     json "$i" ;;
   "issue update")
-    i="$(find_issue "$3")" || exit 1
+    find_issue "$3"
     shift 3
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -1608,23 +1637,25 @@ case "$1 $2" in
     if [ -f "$dir/refuse-status" ]; then
       rm "$dir/refuse-status"; echo "refused" >&2; exit 1
     fi
-    i="$(find_issue "$3")" || exit 1
+    find_issue "$3"
     echo "status ${i##*/} $4" >> "$dir/writes"
-    n=$(( $(cat "$dir/activities" 2>/dev/null || echo 0) + 1 ))
+    slurp "$dir/activities" || text=0
+    n=$((text + 1))
     echo "$n" > "$dir/activities"
+    slurp "$i/status"
     printf '{"type": "activity", "id": "activity-%s", "actor_type": "member", "actor_id": "user-lee", "created_at": "2026-12-06T10:00:00Z", "action": "status_changed", "details": {"from": "%s", "to": "%s"}}\n' \
-      "$n" "$(cat "$i/status")" "$4" >> "$i/timeline"
+      "$n" "$text" "$4" >> "$i/timeline"
     printf '%s' "$4" > "$i/status" ;;
   "issue metadata")
     if [ -f "$dir/refuse-metadata" ]; then
       rm "$dir/refuse-metadata"; echo "refused" >&2; exit 1
     fi
-    i="$(find_issue "$4")" || exit 1
+    find_issue "$4"
     echo "$3 ${i##*/} $6" >> "$dir/writes"
     case "$3" in
       set)
         printf '%s' "$8" > "$i/meta-$6"
-        if [ "${10}" = number ]; then touch "$i/numeric-$6"; else rm -f "$i/numeric-$6"; fi
+        if [ "${10}" = number ]; then : > "$i/numeric-$6"; elif [ -f "$i/numeric-$6" ]; then rm "$i/numeric-$6"; fi
         if [ "$6" = coflight.branch ] && [ -f "$dir/race" ]; then
           other="$dir/issues/$(cat "$dir/race")"
           rm "$dir/race"
@@ -1638,37 +1669,41 @@ case "$1 $2" in
     if [ -f "$dir/refuse-comment" ]; then
       rm "$dir/refuse-comment"; cat > /dev/null; echo "refused" >&2; exit 1
     fi
-    i="$(find_issue "$4")" || exit 1
+    find_issue "$4"
     key=''; [ "$6" = --idempotency-key ] && key="$7"
-    if [ -n "$key" ] && grep -qx -- "$key" "$dir/keys" 2>/dev/null; then
+    slurp "$dir/keys"
+    if [ -n "$key" ] && [[ "$newline$text$newline" = *"$newline$key$newline"* ]]; then
       cat > /dev/null
     else
       [ -z "$key" ] || echo "$key" >> "$dir/keys"
-      n=$(( $(ls "$i" | grep -c '^comment-') + 1 ))
+      n=1
+      while [ -f "$i/comment-$n" ]; do n=$((n + 1)); done
       cat > "$i/comment-$n"
+      slurp_json "$i/comment-$n"
       printf '{"type": "comment", "id": "comment-%s-%s", "actor_type": "member", "actor_id": "user-lee", "created_at": "2026-12-06T10:00:00Z", "updated_at": "2026-12-06T10:00:00Z", "content": "%s"}\n' \
-        "${i##*/}" "$n" "$(esc "$i/comment-$n")" >> "$i/timeline"
+        "${i##*/}" "$n" "$text" >> "$i/timeline"
     fi
     printf '{"id": "c-1", "revision": 1}' ;;
   "label list")
     sep=''
     printf '['
     for label in "$dir"/labels/*; do
-      [ -f "$label" ] || continue
-      printf '%s{"id": "%s", "name": "%s"}' "$sep" "${label##*/}" "$(esc "$label")"
+      slurp_json "$label" || continue
+      printf '%s{"id": "%s", "name": "%s"}' "$sep" "${label##*/}" "$text"
       sep=', '
     done
     printf ']' ;;
   "label create")
     for label in "$dir"/labels/*; do
-      [ -f "$label" ] && [ "$(cat "$label")" = "$4" ] || continue
+      [ -f "$label" ] && holds "$label" "$4" || continue
       echo "a label named $4 exists" >&2; exit 1
     done
     if [ -f "$dir/refuse-label" ]; then
       rm "$dir/refuse-label"; echo "refused" >&2; exit 1
     fi
     mkdir -p "$dir/labels"
-    n="$(cat "$dir/next-label" 2>/dev/null || echo 1)"
+    slurp "$dir/next-label" || text=1
+    n="$text"
     echo $((n + 1)) > "$dir/next-label"
     printf '%s' "$4" > "$dir/labels/label-$n"
     if [ -f "$dir/race-label" ]; then
@@ -1677,19 +1712,22 @@ case "$1 $2" in
     echo "label create label-$n $4 $6" >> "$dir/writes"
     printf '{"id": "label-%s", "name": "%s", "color": "%s"}' "$n" "$4" "$6" ;;
   "issue label")
-    i="$(find_issue "$4")" || exit 1
+    find_issue "$4"
     [ -f "$dir/labels/$5" ] || { echo "no label $5" >&2; exit 1; }
     echo "label $3 ${i##*/} $5" >> "$dir/writes"
-    touch "$i/labels"
-    grep -vx -- "$5" "$i/labels" > "$i/labels.kept"
-    mv "$i/labels.kept" "$i/labels"
-    [ "$3" = remove ] || echo "$5" >> "$i/labels"
+    kept=''
+    [ -f "$i/labels" ] && while read -r label; do
+      [ "$label" = "$5" ] || kept="$kept$label$newline"
+    done < "$i/labels"
+    [ "$3" = remove ] || kept="$kept$5$newline"
+    printf '%s' "$kept" > "$i/labels"
     printf '[]' ;;
   "issue timeline")
-    i="$(find_issue "$3")" || exit 1
+    find_issue "$3"
     printf '['
-    [ -f "$i/timeline" ] && paste -sd , "$i/timeline"
-    printf ']' ;;
+    slurp "$i/timeline"
+    text=${text//"$newline"/,}
+    printf '%s]' "$text" ;;
   "issue-status list")
     printf '['
     sep=''
