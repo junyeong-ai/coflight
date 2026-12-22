@@ -74,6 +74,8 @@ item the roadmap no longer plans is not counted.
   doc's readers can see that project.
 - Under way, an issue not started that records no branch is planned work, like a roadmap item, so only
   their count shows.
+- The latest comment leaves out what a work verb said of a status the issue is no longer in, so a wait someone
+  ended on the board does not show as one that holds.
 - The last record is the timeline's last status change or comment, so a publish writing the snapshot does
   not change it. The last run shows only for issues an agent or squad holds.
 - The published column shows the scopes of the issue's snapshot with the agent sessions that last

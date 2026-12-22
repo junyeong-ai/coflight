@@ -30,7 +30,6 @@ use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
 use crate::git::{Git, GitError};
 use crate::issue_branch;
 use crate::issue_comment;
-use crate::marker;
 use crate::output;
 use crate::publish::{PublishError, Reads};
 use crate::sha256;
@@ -642,10 +641,7 @@ fn moved_back_note(from: &StatusKey, to: &StatusKey, state: &str, ran_in: &RanIn
     if let Some(fact) = ran_in.fact() {
         let _ = write!(note, "- {fact}\n\n");
     }
-    note.push_str(&marker::block(
-        work::KIND,
-        &format!("version=0{}", ran_in.marker_fields()),
-    ));
+    note.push_str(&work::marker(Some(to), ran_in));
     note
 }
 
@@ -982,6 +978,10 @@ mod tests {
         assert!(
             notes[1].starts_with("git의 사실대로 status를 되돌렸습니다."),
             "{notes:?}"
+        );
+        assert_eq!(
+            work::left_in(&notes[1]).map(|status| status.to_string()),
+            Some("in_review".to_owned())
         );
 
         let written = board.writes();

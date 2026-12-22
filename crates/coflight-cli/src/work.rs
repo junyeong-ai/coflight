@@ -32,6 +32,25 @@ use crate::sha256;
 
 /// The marker kind of the comments the verbs leave, by which reading new comments passes over them.
 pub(crate) const KIND: &str = "work";
+/// The marker field that names the status a report leaves its issue in.
+const LEFT_IN: &str = "status";
+
+/// The marker that ends a report of work written from where `ran_in` says, which leaves its issue in
+/// `status`, or says nothing of one.
+pub(crate) fn marker(status: Option<&StatusKey>, ran_in: &RanIn) -> String {
+    let left_in = status.map_or_else(String::new, |status| format!(" {LEFT_IN}={status}"));
+    marker::block(
+        KIND,
+        &format!("version=0{left_in}{}", ran_in.marker_fields()),
+    )
+}
+
+/// The status the report of work `comment` left its issue in: what it says holds only while the
+/// issue is there, since a move made outside the verbs leaves no report after it. `None` for a
+/// report that says nothing of one, and for a comment that is no report.
+pub(crate) fn left_in(comment: &str) -> Option<StatusKey> {
+    marker::field(marker::last(comment, KIND)?.fields, LEFT_IN).map(StatusKey::from)
+}
 
 /// One call of a verb on the branch the checkout is on.
 #[derive(Debug, Clone)]
@@ -458,6 +477,7 @@ fn brought(
         call,
         branch,
         rebound: rebound.as_ref(),
+        status: &status,
         ran_in: reads.ran_in(),
     };
     // The comment goes before the move, so a call retried after either failed finds the status
@@ -470,7 +490,7 @@ fn brought(
                 preceding_change(&multica.timeline(&issue.id)?, Some(&issue.status))
             }
         };
-        let key = said.key(&issue, &status, after.as_ref());
+        let key = said.key(&issue, after.as_ref());
         let told_already = match told {
             Told::Nothing => false,
             Told::LastBrought(before) => change == Change::Unchanged && *before == key,
@@ -1127,6 +1147,8 @@ struct Said<'a> {
     call: &'a Call,
     branch: &'a str,
     rebound: Option<&'a (String, String)>,
+    /// The status the call leaves the issue in.
+    status: &'a StatusKey,
     ran_in: &'a RanIn,
 }
 
@@ -1148,11 +1170,11 @@ impl Said<'_> {
             }
     }
 
-    /// The idempotency key of the comment on `issue`, left in `status` after the status change
-    /// `after` ([`preceding_change`]): the same call with the same values leaves it once while the
-    /// issue stays where it left it, wherever it runs, so where it ran is not part of it.
-    fn key(&self, issue: &Issue, status: &StatusKey, after: Option<&ActivityId>) -> String {
-        let call = self.call;
+    /// The idempotency key of the comment on `issue`, left after the status change `after`
+    /// ([`preceding_change`]): the same call with the same values leaves it once while the issue
+    /// stays where it left it, wherever it runs, so where it ran is not part of it.
+    fn key(&self, issue: &Issue, after: Option<&ActivityId>) -> String {
+        let (call, status) = (self.call, self.status);
         let mut material = format!(
             "{}\n{}\n{status}\n{}\n{}\n{}\n",
             issue.id.as_ref(),
@@ -1251,10 +1273,8 @@ impl fmt::Display for Said<'_> {
         if !facts.is_empty() {
             writeln!(f)?;
         }
-        f.write_str(&marker::block(
-            KIND,
-            &format!("version=0{}", self.ran_in.marker_fields()),
-        ))
+        let left_in = call.verb.wanted().is_some().then_some(self.status);
+        f.write_str(&marker(left_in, self.ran_in))
     }
 }
 
@@ -1931,7 +1951,7 @@ esac
             format!(
                 "{}\n\n{}",
                 started_on_branch(),
-                marker::block(KIND, "version=0")
+                marker::block(KIND, "version=0 status=in_progress")
             )
         );
 

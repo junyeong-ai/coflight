@@ -22,7 +22,7 @@ use crate::branches::Absent;
 use crate::roadmap::Awaited;
 use crate::scope_notice::{self, SharedScope};
 use crate::snapshot::Published;
-use crate::{issue_branch, issue_comment, roadmap};
+use crate::{issue_branch, issue_comment, roadmap, work};
 
 /// How many rows a table of the work in flight shows, the most relevant first.
 const SHOWN: usize = 20;
@@ -150,8 +150,9 @@ pub(crate) enum Recorded {
 pub(crate) struct Latest {
     pub(crate) at: Timestamp,
     /// The line its latest comment opens with, as Multica's inbox shows it, leaving out the threads
-    /// of scope notices, which tell of another issue's work. A work verb moves the status after its
-    /// comment, so the last record is often the move and the words are the comment's.
+    /// of scope notices, which tell of another issue's work, and what a work verb said of a status
+    /// the issue has left. A work verb moves the status after its comment, so the last record is
+    /// often the move and the words are the comment's.
     pub(crate) comment: Option<String>,
 }
 
@@ -309,7 +310,7 @@ fn items_above(
 
 fn recorded(multica: &Multica, issue: &Issue) -> Recorded {
     match multica.timeline(&issue.id) {
-        Ok(timeline) => last_recorded(&timeline),
+        Ok(timeline) => last_recorded(&timeline, &issue.status),
         Err(_) => Recorded::Unreadable,
     }
 }
@@ -332,7 +333,7 @@ fn runs(multica: &Multica, issue: &Issue) -> Runs {
     }
 }
 
-fn last_recorded(timeline: &[TimelineEntry]) -> Recorded {
+fn last_recorded(timeline: &[TimelineEntry], status: &StatusKey) -> Recorded {
     let comments: Vec<&Comment> = timeline
         .iter()
         .filter_map(|entry| match entry {
@@ -353,6 +354,7 @@ fn last_recorded(timeline: &[TimelineEntry]) -> Recorded {
                     .parent
                     .as_ref()
                     .is_none_or(|parent| !notices.contains(&parent))
+                && work::left_in(&comment.content).is_none_or(|left_in| left_in == *status)
         })
         .max_by_key(|comment| comment.created_at);
     timeline
@@ -909,6 +911,7 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::marker;
 
     /// A `multica` that answers from the JSON files beside it and logs each call's first two words
     /// to `calls`: `issues.json` for every issue list but one by metadata, which `wanted.json`
@@ -1130,6 +1133,71 @@ esac
         let calls = fs::read_to_string(root.join("calls")).unwrap();
         let count = |called: &str| calls.lines().filter(|call| *call == called).count();
         assert_eq!((count("issue timeline"), count("issue runs")), (3, 2));
+    }
+
+    #[test]
+    fn a_report_of_work_is_an_issue_s_latest_comment_only_while_the_issue_is_where_it_left_it() {
+        let comment = |id: &str, minute: u32, content: &str| {
+            json!({"type": "comment", "id": id, "actor_type": "member", "actor_id": "kim",
+                   "created_at": format!("2026-12-03T10:{minute:02}:00Z"),
+                   "updated_at": format!("2026-12-03T10:{minute:02}:00Z"), "content": content})
+        };
+        let reported = |line: &str, left_in: &str| {
+            format!(
+                "{line}\n\n{}",
+                marker::block(work::KIND, &format!("version=0 status={left_in}"))
+            )
+        };
+        let started = comment("c-1", 1, &reported("작업을 진행합니다.", "in_progress"));
+        let waits = comment("c-2", 2, &reported("기다립니다: 답", "blocked"));
+        let latest = |status: &str, timeline: Vec<Value>| {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let multica = fake_multica(root);
+            write(
+                root,
+                "issues.json",
+                &json!({"issues": [issue(1, Some("p-app"), status, 1)], "has_more": false}),
+            );
+            write(root, "timeline-issue-1.json", &json!(timeline));
+            let work = gather(&multica, Projects::All).unwrap();
+            let Recorded::At(latest) = &work.groups[0].issues[0].recorded else {
+                panic!("{:?}", work.groups);
+            };
+            (latest.at.to_string(), latest.comment.clone())
+        };
+        let at = |minute: u32, comment: Option<&str>| {
+            (
+                format!("2026-12-03T10:{minute:02}:00Z"),
+                comment.map(str::to_owned),
+            )
+        };
+
+        assert_eq!(
+            latest("blocked", vec![started.clone(), waits.clone()]),
+            at(2, Some("기다립니다: 답"))
+        );
+        // Moved back on the board, which leaves no comment.
+        assert_eq!(
+            latest("in_progress", vec![started, waits.clone()]),
+            at(2, Some("작업을 진행합니다."))
+        );
+        assert_eq!(latest("in_review", vec![waits.clone()]), at(2, None));
+        // What people write, and a note a verb left, hold whatever the status.
+        let said = comment("c-3", 3, "제가 확인했습니다.");
+        let noted = comment(
+            "c-4",
+            4,
+            &format!("다음 일\n\n{}", marker::block(work::KIND, "version=0")),
+        );
+        assert_eq!(
+            latest("in_review", vec![waits.clone(), said]),
+            at(3, Some("제가 확인했습니다."))
+        );
+        assert_eq!(
+            latest("in_review", vec![waits, noted]),
+            at(4, Some("다음 일"))
+        );
     }
 
     #[test]
