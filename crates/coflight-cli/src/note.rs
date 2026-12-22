@@ -160,7 +160,7 @@ fn record(noted: &Issue, content: &str, ran_in: &RanIn) -> String {
     format!(
         "{}{quoted}\n[{key}](mention://issue/{issue})의 세션이 새 댓글로 읽습니다.\n\n{fact}{}",
         issue_comment::opening(
-            &issue_comment::note(&format!("{}에 남겼습니다.", noted.key)),
+            &issue_comment::note(&format!("{}에 노트를 남겼습니다.", noted.key)),
             &[]
         ),
         marker::block(
