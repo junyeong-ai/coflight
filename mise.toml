@@ -3,7 +3,7 @@
 # There is no [settings] table: a setting here makes mise refuse the file until each clone runs `mise trust`.
 
 [tools]
-cargo-nextest = "0.9.152"
+cargo-nextest = "0.9.154"
 cargo-deny = "0.22.3"
 typos = "1.53.0"
 gitleaks = "8.30.1"
