@@ -34,11 +34,11 @@ curl -fsSL https://raw.githubusercontent.com/junyeong-ai/coflight/main/install.s
 - The macOS binaries are not signed, so Gatekeeper may block one downloaded in a browser; the script downloads
   from the terminal.
 
-Building from source needs Rust 1.100 or later. This repository's `rust-toolchain.toml` applies only
+Building from source needs Rust 1.101 or later. This repository's `rust-toolchain.toml` applies only
 inside a clone of it, so name the toolchain. `<version>` is the latest release's version.
 
 ```bash
-cargo +1.100.1 install --git https://github.com/junyeong-ai/coflight --tag v<version> --locked coflight-cli
+cargo +1.101.0 install --git https://github.com/junyeong-ai/coflight --tag v<version> --locked coflight-cli
 ```
 
 ## Issues and branches
