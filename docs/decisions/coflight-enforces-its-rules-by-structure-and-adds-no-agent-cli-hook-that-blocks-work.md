@@ -10,7 +10,7 @@ created: 2026-12-04
 ## Context
 
 The maintainer decided this on 2026-12-04, gave Coflight its one hook on 2026-12-10, and had that hook tell a session
-of work on no issue on 2026-12-14. On 2026-12-04 the maintainer asked:
+of work on no issue on 2026-12-14 and of a branch that is gone on 2026-12-26. On 2026-12-04 the maintainer asked:
 
 > mcp 만으로 자율 실행 판단으로 안정적인 작업이 가능해? 훅등의 연동이 필요하진 않아?
 
@@ -39,6 +39,16 @@ session spends its time finding that out.
 - Options: "계약에 선언하면 알리지 않음 (권장)", "알림 문구만 고침", "그대로 둠"
 - Chosen: "계약에 선언하면 알리지 않음 (권장)"
 
+On 2026-12-26 the question was who is asked how the work of a branch that is gone ended. A session that removes a
+branch by hand, its commits carried over to another branch or given up, leaves the issue unfinished, and only the work
+in flight asked, a person who then had to trace the work in git. Sessions told of work on no issue nearly always linked
+it within minutes, while those questions stood for days.
+
+- Question: "작업 세션이 branch를 손으로 지우면 이슈가 '진행 중'으로 남고, 보드가 끝났는지 버렸는지를 사람에게 묻는다. […] 그 작업을
+  마지막으로 게시한 세션에게 바로 물어보게 할까?"
+- Options: "그 세션에 한 번 묻기 (권장)", "지금대로 두기"
+- Chosen: "그 세션에 한 번 묻기 (권장)"
+
 Commits are the repository's
 ([coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md](coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md)).
 
@@ -56,6 +66,9 @@ Commits are the repository's
      session once for the branch how to link them. Whether the work needs an issue is the repository's instructions'
      and the person's to say, so Coflight creates none and does not repeat it. A repository whose own tooling links
      every branch that holds work declares so in its contract, and its sessions are not told.
+   - A branch that is gone: when `coflight branches` finds that an unfinished issue lost its branch, it asks the local
+     session that last published the work, once, how the work ended and says how to settle the issue. Coflight settles
+     none itself, and the work in flight goes on asking a person until someone does.
 3. **No Coflight hook blocks work.** The hook never fails or stops the session's work.
 4. **Coflight does not separately report a run that ends unfinished.** Multica shows the run's state and last answer on
    the issue. The next run on the issue reuses the workdir and resumes from the leftover changes.
@@ -83,6 +96,8 @@ Commits are the repository's
 | A comment wrapper in each repository | Each rebuilds it and can get each agent CLI's and event's output form wrong; a wrong form marks comments read and loses them |
 | Read comments in a git hook | Commits inside scripts or a rebase swallow the output, so comments marked read never reach the session |
 | Tell of work on no issue in the git hook that publishes | A commit inside a script swallows the output, and a subagent's temporary branch would need a setting to leave it out, while an agent CLI names a subagent in its events |
+| Ask every session of the clone about a branch that is gone | One that never worked on it would have to trace it in git, as a person does |
+| Leave the question on the issue as a comment | A checkout reads the comments of the issue its branch records, and no checkout is on that branch any more |
 | Tell a session that its repository's tooling will link the branch | It still interrupts the session once for each branch, with nothing for it to do |
 | Judge from the repository's other declarations or files whether its tooling links branches | A guess, wrong wherever a repository's tooling works differently |
 | Split reading and marking read into two steps | Unneeded when the hook answers in context form within its time, and it leaves each repository's wrapper to chain the steps correctly |
@@ -92,5 +107,6 @@ Commits are the repository's
 - A run that ended unfinished is seen burying changes.
 - Multica gives custom runtime profile processes time to clean up after the run, or tells the wrapper the run ended.
 - Sessions told that their work is on no issue often go on without linking one, so it is missing from the board.
+- Sessions asked about a branch that is gone settle its issue wrongly, or go on without settling it.
 - A repository that declares its tooling links every branch leaves branches unlinked, so their work goes untold.
 - Claude Code's and Codex's hook input and output diverge, so one command cannot answer both.

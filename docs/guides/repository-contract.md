@@ -201,7 +201,8 @@ timeout = "1m"
 - A branch this checkout does not know, or cannot judge, is `unknown`. A missing branch alone is no reason
   for `dropped`. For an `unknown` branch the command answered for before, which neither the checkout running
   `coflight branches` holds, as a local or fetched branch, nor the remote does, its issue records so, and the
-  work in flight lists it for a person to decide. Each run asks the remote again, so the record goes once
+  work in flight lists it for a person to decide, and the hook asks the session that last published it
+  ([Watch and steer](local-sessions.md#watch-and-steer)). Each run asks the remote again, so the record goes once
   either holds the branch or the command answers for it. A branch the command never answered for may be in a
   checkout before its first push, so it is not judged.
 - A landed answer is trusted: the repository, which knows the signals, judges landing.

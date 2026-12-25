@@ -9,6 +9,7 @@ mod base_commit;
 mod branches;
 mod brief;
 mod git;
+mod gone_branch;
 mod hidden;
 mod in_zone;
 mod issue_branch;
@@ -386,9 +387,11 @@ pub struct NewCommentsArgs {
     /// as many as it keeps whole. In a Multica run it passes on only what Multica gives the run no
     /// other way: notes, comments on the roadmap item's issue and answers to the issue's questions.
     /// Outside a run, when no issue records the branch and it has commits the base branch lacks, it
-    /// tells the session so, once for the branch, with how to link the work to an issue. Its reads
-    /// take at most 15 seconds in all, so a Multica that does not answer holds a prompt or a tool
-    /// call no longer, and a `PostToolUse` reads Multica at most every two minutes. It always exits
+    /// tells the session so, once for the branch, with how to link the work to an issue. When
+    /// `coflight branches` found the branch of an unfinished issue gone, it asks the session that
+    /// last published it, once, how the work ended, with how to settle the issue. Its reads take at
+    /// most 15 seconds in all, so a Multica that does not answer holds a prompt or a tool call no
+    /// longer, and a `PostToolUse` reads the comments at most every two minutes. It always exits
     /// with success, prints nothing when there is nothing to add, and says on stderr why it
     /// answered nothing.
     #[arg(long)]

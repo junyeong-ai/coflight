@@ -85,6 +85,12 @@ impl Sessions {
         self.claude_code.is_none() && self.codex.is_none()
     }
 
+    /// Whether one of them is the session the agent CLI calls `id`.
+    pub(crate) fn names(&self, id: &str) -> bool {
+        self.each()
+            .any(|(_, _, session)| matches!(session, Session::Id(named) if named.0 == id))
+    }
+
     /// Each session, as people call its agent CLI and as its marker field is keyed.
     fn each(&self) -> impl Iterator<Item = (&'static str, &'static str, &Session)> {
         [

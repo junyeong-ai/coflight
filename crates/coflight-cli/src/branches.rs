@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent_cli::RanIn;
 use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
 use crate::git::{Git, GitError};
+use crate::gone_branch::{GoneBranchError, GoneBranches};
 use crate::issue_branch;
 use crate::issue_comment;
 use crate::output;
@@ -88,6 +89,8 @@ pub(crate) enum BranchesError {
     Project(#[from] ProjectError),
     #[error(transparent)]
     Publish(#[from] PublishError),
+    #[error(transparent)]
+    GoneBranch(#[from] GoneBranchError),
     #[error("cannot hold {}: {cause}", path.display())]
     Hold {
         path: std::path::PathBuf,
@@ -188,6 +191,20 @@ pub(crate) enum Did {
     Failed(String),
 }
 
+impl Did {
+    /// The issue the run recorded as having lost its branch, when no run had before.
+    fn newly_absent(&self) -> Option<&Issue> {
+        match self {
+            Self::Unknown(unknowing)
+                if matches!(unknowing.holding, Holding::Neither { since: None }) =>
+            {
+                Some(&unknowing.issue)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// What a run last brought an issue to, kept on it so the next run tells its own moves from
 /// someone else's and leaves a comment it left once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,12 +296,22 @@ pub(crate) fn run(
     if asked.dry_run {
         return Ok(Kept::Planned(steps));
     }
+    let gone = GoneBranches::of(git)?;
+    gone.retain(|id| {
+        let mut unfinished = tracked.values().flatten();
+        unfinished.any(|issue| issue.id == *id && Absent::of(issue).is_some())
+    })?;
     Ok(Kept::Written(
         steps
             .into_iter()
             .map(|(branch, step)| {
                 let did = apply(multica, &mut reads, &branch, step, now)
-                    .unwrap_or_else(|error| Did::Failed(error.to_string()));
+                    .map_err(|error| error.to_string())
+                    .and_then(|did| match did.newly_absent() {
+                        Some(issue) => gone.keep(issue).map(|()| did).map_err(|e| e.to_string()),
+                        None => Ok(did),
+                    })
+                    .unwrap_or_else(Did::Failed);
                 (branch, did)
             })
             .collect(),
@@ -826,6 +853,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agent_cli::tests::CLAUDE_ID;
+    use crate::new_comments::hook::tests::{context_of, prompted_in};
     use crate::work::tests::{BRANCH, Board, git, now};
 
     /// Declares on the remote's `main` a branches command that keeps the branches it is given in
@@ -1121,6 +1150,43 @@ mod tests {
             "{said}"
         );
         assert_eq!(absent(), None);
+    }
+
+    #[test]
+    fn the_session_that_published_a_branch_a_run_finds_gone_is_asked_unless_its_issue_ends_first() {
+        let board = Board::new();
+        declared(&board);
+        let lost = |number: u32| {
+            let branch = format!("feature/lost-{number}");
+            board.issue(number, "in_progress", Some(&branch));
+            let issue = board.root.path().join(format!("issues/issue-{number}"));
+            let told = json!({"state": "working", "comment": null, "at": now()});
+            fs::write(issue.join("meta-coflight.branch_state"), told.to_string()).unwrap();
+            let snapshot = json!({
+                "published_at": now(), "base": "a".repeat(40), "scopes": {},
+                "sessions": {"claude_code": {"id": CLAUDE_ID}}
+            });
+            fs::write(issue.join("meta-coflight.snapshot"), snapshot.to_string()).unwrap();
+            json!({"state": "unknown", "branch": branch})
+        };
+        let first = lost(11);
+        facts(&board, &json!([first]));
+        kept(&board, false, 0).unwrap();
+        let (out, _) = prompted_in(&board, CLAUDE_ID);
+        let context = context_of(&out, "UserPromptSubmit");
+        assert!(context.starts_with("APP-11 "), "{context}");
+        kept(&board, false, 5).unwrap();
+        assert_eq!(prompted_in(&board, CLAUDE_ID).0, "", "it was asked");
+
+        let second = lost(12);
+        facts(&board, &json!([first, second]));
+        kept(&board, false, 10).unwrap();
+        let waiting = || fs::read_dir(board.work.join(".git/coflight/gone-branches"));
+        assert_eq!(waiting().unwrap().count(), 1);
+        fs::write(board.root.path().join("issues/issue-12/status"), "done").unwrap();
+        facts(&board, &json!([first]));
+        kept(&board, false, 15).unwrap();
+        assert_eq!(waiting().unwrap().count(), 0);
     }
 
     #[test]

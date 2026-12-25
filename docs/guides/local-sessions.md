@@ -407,6 +407,10 @@ What to know:
   whose contract says its own tooling links every branch
   ([Declare who links a branch to its issue](repository-contract.md#declare-who-links-a-branch-to-its-issue))
   are not told.
+- When `coflight branches`, run in the same clone, finds the branch of an unfinished issue gone, the hook
+  asks the session that last published it, once, how the work ended, with the commands that settle the
+  issue. It settles nothing itself. When no session published it, or that session is over, only
+  [the work in flight](work-in-flight.md#what-waits-on-a-person) asks.
 - In a Multica run, the hook passes only what Multica does not give the run: notes opening with `/note`,
   comments on the roadmap item's issue, and answers to questions. Other comments on the run's issue
   Multica puts into the running turn or a next run, by its own rules
@@ -511,10 +515,11 @@ installed version.
 ### New comments hook
 
 `coflight new-comments --hook`, called by an agent CLI hook, always exits 0, so it never holds the
-session's work. It prints one JSON line the CLI takes only when it has something to add: new comments, or
-that no issue records a branch with commits of its own. Otherwise it prints nothing, and writes why in one
-line on standard error when it could not read them or no issue records the branch. What it prints is not
-printed again, so pass the output to the CLI unchanged.
+session's work. It prints one JSON line the CLI takes only when it has something to add: new comments,
+that no issue records a branch with commits of its own, or how to settle an issue whose branch is gone.
+Otherwise it prints nothing, and writes why in one line on standard error when it could not read them or
+no issue records the branch. What it prints is not printed again, so pass the output to the CLI
+unchanged.
 
 ### The repository contract
 

@@ -35,7 +35,7 @@ flowchart LR
 | See all unfinished work, what waits on a person first, in the terminal or a Multica doc | `coflight work-in-flight` |
 | Publish what a checkout is changing before it pushes, and tell issues that touch the same scopes | `coflight publish` |
 | Ask another issue a question, or leave it a note that changes its work | `coflight ask`, `coflight note` |
-| Bring the board's unread comments into the running agent session, and tell it once when its work is on no issue | `coflight new-comments --hook` |
+| Bring the board's unread comments into the running agent session, and tell it once when its work is on no issue or the branch it published is gone | `coflight new-comments --hook` |
 | Keep the board in step with git: roadmap items as issues, each issue's status as its work moves | `coflight roadmap`, `coflight work`, `coflight branches` |
 | Run issues assigned to a Multica agent with no person present, in a sandboxed agent CLI | `coflight-claude`, `coflight-codex` |
 

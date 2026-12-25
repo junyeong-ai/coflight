@@ -4,9 +4,10 @@
 //! once it is written, so it holds only what reaches the model: no more than each CLI keeps of a
 //! hook's context, nothing once the hook's time is past, and nothing for an event whose context the
 //! CLI does not show. Where no issue records the branch there is no comment to bring, and it tells a
-//! local session once that its work is on no issue ([`unlinked`]). It never fails the hook: it ends
-//! with success whatever happens and says on stderr, which neither CLI shows the model, why it
-//! answered nothing.
+//! local session once that its work is on no issue ([`unlinked`]). It asks a local session once how
+//! the work of a branch it published and that is gone ended ([`crate::gone_branch`]), and the event
+//! that asks brings no comments. It never fails the hook: it ends with success whatever happens and
+//! says on stderr, which neither CLI shows the model, why it answered nothing.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -22,6 +23,7 @@ use super::{Heard, Held, IssueComments, ReadError, describe_comment};
 use crate::base_branch::BaseBranchError;
 use crate::base_commit::BaseError;
 use crate::git::{Git, GitError};
+use crate::gone_branch::{GoneBranch, GoneBranchError};
 use crate::issue_branch::{self, BranchError, OnBranch};
 use crate::issue_comment;
 use crate::sha256;
@@ -87,6 +89,8 @@ impl Event {
 #[derive(Debug, Deserialize)]
 struct Input {
     hook_event_name: String,
+    /// The session's id, as the agent CLI gives its shell commands too.
+    session_id: Option<String>,
     /// The session's working directory, which a session moves into a worktree or a subdirectory.
     cwd: Option<PathBuf>,
     /// The subagent the event happened in, which the agent CLIs name only for a subagent's events.
@@ -132,6 +136,8 @@ pub(crate) enum HookError {
     BaseBranch(#[from] BaseBranchError),
     #[error(transparent)]
     Base(#[from] BaseError),
+    #[error(transparent)]
+    GoneBranch(#[from] GoneBranchError),
     #[error(transparent)]
     Read(#[from] ReadError),
     #[error("cannot keep when this checkout last read Multica for its branch, in {path}: {cause}")]
@@ -221,6 +227,13 @@ fn answer_or_say_why(
     };
     let git = Git::discover(&directory)?.with_deadline(answering.deadline);
     let multica = answering.multica.with_deadline(answering.deadline);
+    // Before the checkout's branch, which a session that removed one may have left for none.
+    if reader == Reader::LocalSession
+        && let Some(session) = &input.session_id
+        && let Some(gone) = GoneBranch::of_session(&git, &multica, session)?
+    {
+        return add_context(out, event, &gone.context());
+    }
     let Some(branch) = git.current_branch()? else {
         return Err(HookError::NoBranch);
     };
@@ -444,7 +457,7 @@ fn keep(path: &Path, text: &str) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
@@ -454,6 +467,7 @@ mod tests {
         FAKE_MULTICA, by_lee, clone_with_two_issue_worktrees, list_recording,
     };
     use super::*;
+    use crate::work::tests::{self as work, Board};
 
     /// A clone of a new remote under `root` whose worktree `one` is on the branch APP-1 records, and
     /// a `multica` beside it that lists APP-1 at `revision` and gives `comments` as its comments.
@@ -496,11 +510,30 @@ mod tests {
         run: Run,
     ) -> (String, String) {
         let input =
-            serde_json::json!({"session_id": "session-1", "hook_event_name": event, "cwd": cwd})
-                .to_string();
+            serde_json::json!({"session_id": "session-1", "hook_event_name": event, "cwd": cwd});
+        answered_to(&input, program, within, now, run)
+    }
+
+    /// What the hook prints on stdout and on stderr for a prompt of the local session `session` in
+    /// the checkout of `board`.
+    pub(crate) fn prompted_in(board: &Board, session: &str) -> (String, String) {
+        let input = serde_json::json!({
+            "session_id": session, "hook_event_name": "UserPromptSubmit", "cwd": board.work
+        });
+        let multica = board.root.path().join("multica");
+        answered_to(&input, &multica, TIME_TO_READ, work::now(), Run::Outside)
+    }
+
+    fn answered_to(
+        input: &serde_json::Value,
+        program: &Path,
+        within: Duration,
+        now: Timestamp,
+        run: Run,
+    ) -> (String, String) {
         let (mut out, mut report) = (Vec::new(), Vec::new());
         answer(
-            &mut input.as_bytes(),
+            &mut input.to_string().as_bytes(),
             &mut out,
             &mut report,
             Answering {
@@ -530,7 +563,7 @@ mod tests {
 
     /// The context an answer holds, checking that it is the one object both agent CLIs take for
     /// `event`, on one line.
-    pub(super) fn context_of(out: &str, event: &str) -> String {
+    pub(crate) fn context_of(out: &str, event: &str) -> String {
         assert!(out.ends_with('\n') && out.lines().count() == 1, "{out}");
         let answer: serde_json::Value = serde_json::from_str(out).unwrap();
         let specific = &answer["hookSpecificOutput"];
