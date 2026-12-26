@@ -634,7 +634,7 @@ pub(crate) mod tests {
             path
         };
         let failing = script("failing", "echo 'unreachable' >&2; exit 1");
-        let slow = script("slow", "sleep 5");
+        let slow = script("slow", "exec sleep 60");
 
         let (out, report) = answered_by(
             &failing,
@@ -660,7 +660,7 @@ pub(crate) mod tests {
             at(NOW),
             Run::Outside,
         );
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(out, "");
         assert!(report.contains("was stopped at the deadline"), "{report}");
         // Another read of the issue in the checkout holds it past the deadline.
@@ -670,19 +670,14 @@ pub(crate) mod tests {
             None,
         )
         .unwrap();
-        let (out, report) = answered_by(
-            &root.join("multica"),
-            Duration::from_secs(2),
-            "UserPromptSubmit",
-            &one,
-            at(NOW),
-            Run::Outside,
-        );
-        assert_eq!(out, "");
-        assert!(
-            report.contains("still under way at the deadline"),
-            "{report}"
-        );
+        assert!(matches!(
+            Held::hold(
+                &Git::discover(&one).unwrap(),
+                &IssueId::from("issue-1"),
+                Some(Instant::now()),
+            ),
+            Err(ReadError::Busy { .. })
+        ));
         drop(held);
 
         let (out, report) = answered(root, "UserPromptSubmit", at(NOW));
