@@ -6,7 +6,7 @@
 use std::path::Path;
 
 /// The most characters a meaning in `docs/glossary.md` holds: two sentences of definition.
-const MEANING_MAX_CHARS: usize = 300;
+const MEANING_MAX_CHARS: usize = 200;
 
 /// The most characters a table cell of `docs/architecture.md` holds: a line of what a part is.
 const CELL_MAX_CHARS: usize = 300;

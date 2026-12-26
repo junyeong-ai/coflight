@@ -29,7 +29,8 @@ words, the map and what a person does. It does not restate how a part behaves.
   naming the version it was checked on and how, and those relied on but still unchecked. A row checked
   again is rewritten and a fact nothing relies on any more is deleted; how a measurement was run, a
   superseded result and what a Coflight flow did when run stay in git.
-- A meaning in `docs/glossary.md` is a definition of at most 300 characters, and a table cell of
-  `docs/architecture.md` a line of at most 300. `cargo xtask check` refuses a longer one.
+- A meaning in `docs/glossary.md`, which every session loads, says what the thing is, not how it behaves,
+  in at most 200 characters, and a table cell of `docs/architecture.md` takes at most 300.
+  `cargo xtask check` refuses a longer one.
 - A relative link names a file that exists and, after `#`, one of its headings, so renaming a heading
   means updating what links to it. `cargo xtask check` refuses a broken one.
