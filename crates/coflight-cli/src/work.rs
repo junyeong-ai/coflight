@@ -28,6 +28,7 @@ use crate::issue_branch::{self, BranchError, OnBranch};
 use crate::issue_comment;
 use crate::issue_status::{self, Keep, Left};
 use crate::marker;
+use crate::new_comments::{self, ReadError};
 use crate::publish::{self, PublishError, Reads};
 use crate::roadmap::{self, ItemError};
 use crate::sha256;
@@ -287,6 +288,8 @@ pub(crate) enum WorkError {
     BaseBranch(#[from] BaseBranchError),
     #[error(transparent)]
     Publish(#[from] PublishError),
+    #[error(transparent)]
+    NewComments(#[from] ReadError),
     #[error(
         "no unfinished issue records the branch `{0}`: name one with --issue <key>, or create one with --title <title> and either --parent <item> or --no-parent"
     )]
@@ -413,6 +416,7 @@ pub(crate) fn run(
             OnBranch::Nothing => return Ok(Outcome::Skipped(Skip::NoIssue { branch })),
         },
     };
+    new_comments::begin(git, multica, &started.issue.id)?;
     brought(multica, &mut reads, call, started, &branch, &Told::Nothing)
         .map(|worked| Outcome::Worked(Box::new(worked)))
 }
@@ -1688,6 +1692,11 @@ case "$1 $2" in
       delete) rm -f "$i/meta-$6" "$i/numeric-$6" ;;
     esac ;;
   "issue comment")
+    if [ "$3" = list ]; then
+      find_issue "$4"
+      printf '[%s]' "$(sed -n '/"type": "comment"/s/"actor_/"author_/gp' "$i/timeline" | paste -sd, -)"
+      exit
+    fi
     [ "$3" = add ] || { echo "unexpected: $*" >&2; exit 1; }
     if [ -f "$dir/refuse-comment" ]; then
       rm "$dir/refuse-comment"; cat > /dev/null; echo "refused" >&2; exit 1
@@ -2231,6 +2240,42 @@ esac
         }
         assert_eq!(board.writes(), writes);
         assert_eq!(board.comments(7), comments);
+    }
+
+    #[test]
+    fn a_checkout_reads_what_was_said_since_the_last_report_before_its_own_first_one() {
+        let board = Board::new();
+        board.issue(7, "in_review", Some(BRANCH));
+        let said = |id: &str, at: &str, content: &str| {
+            format!(
+                r#"{{"type": "comment", "id": "{id}", "actor_type": "member", "actor_id": "user-kim", "created_at": "2026-12-06T{at}:00Z", "updated_at": "2026-12-06T{at}:00Z", "content": {}}}"#,
+                serde_json::json!(content)
+            ) + "\n"
+        };
+        fs::write(
+            board.root.path().join("issues/issue-7/timeline"),
+            said("before", "07:00", "Answered in the review.")
+                + &said("review", "08:00", &marker::block(KIND, "version=0"))
+                + &said("asked", "09:00", "Keep the old link too."),
+        )
+        .unwrap();
+
+        board.worked(&start(Start::default()));
+        board.worked(&Call {
+            message: Some("Paused.".to_owned()),
+            ..call(Verb::Note)
+        });
+        assert_eq!(board.comments(7).len(), 2);
+
+        let read = new_comments::of_worktrees(&board.git, &board.multica, false)
+            .unwrap()
+            .to_string();
+        assert!(
+            read.contains("Keep the old link too.")
+                && !read.contains("Answered in the review.")
+                && !read.contains("Paused."),
+            "{read}"
+        );
     }
 
     fn creations(board: &Board) -> usize {

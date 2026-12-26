@@ -386,8 +386,8 @@ reaches the checkout that holds the issue as a [new comment](../glossary.md#part
 and records are not new comments.
 
 - A checkout keeps how far it has read each issue in the git common directory, so a reopened session or
-  another worktree gets each comment once. A checkout reading for the first time starts after Coflight's
-  last report.
+  another worktree gets each comment once. It begins after the last report Coflight left before the
+  checkout first read the issue or reported work on it, so comments left before its work started arrive.
 - The repository hooks `coflight new-comments --hook` into the agent CLI to bring new comments into the
   session. The settings for Claude Code and Codex, the events it answers and where Codex runs no project
   hooks are at the end of `coflight new-comments --help`.

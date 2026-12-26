@@ -772,6 +772,17 @@ fn shown(comment: &Comment) -> bool {
         && !note::records_note(comment)
 }
 
+/// Keeps where the checkout `git` begins to read `issue`, unless it keeps where it has read it up
+/// to. A checkout does so before it first reports work on the issue, since [`start`] would take that
+/// report to say that what stands before it was read.
+pub(crate) fn begin(git: &Git, multica: &Multica, issue: &IssueId) -> Result<(), ReadError> {
+    let held = Held::hold(git, issue, multica.deadline())?;
+    if held.read()?.is_none() {
+        held.write(&start(&multica.timeline(issue)?))?;
+    }
+    Ok(())
+}
+
 /// The position just after the latest report of the issue whose timeline is `timeline`, knowing
 /// every question the issue asked.
 fn start(timeline: &[TimelineEntry]) -> ReadPosition {
