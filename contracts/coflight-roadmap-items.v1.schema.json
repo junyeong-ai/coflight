@@ -68,7 +68,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "The roadmap plans it: its issue is created, or brought to it, in its title, description,\nrefs and planned scopes while the issue records no branch, and in its area, its place there\nand what it awaits whether or not.",
+          "description": "The roadmap plans it: its issue is created, or brought to it, in its title, description,\nrefs and planned scopes while the issue records no branch, and in its area, its place there,\nwhat is left to decide and what it awaits whether or not.",
           "properties": {
             "area": {
               "description": "The area of the roadmap it belongs to, such as a product or a program, in one line with no\nwhitespace at either end, by the name the people following the board know it by. Its issue\nand the sub-issues under it carry a workspace label of that name; names that differ only in\ncase are one label. Absent, it belongs to none.",
@@ -80,7 +80,7 @@
             },
             "awaits": {
               "default": [],
-              "description": "What it waits for before work on it starts or goes on, and who brings it, such as a release,\nan answer or another team's step: one wait an entry, one line of inline Markdown, in words\nthe people following the board follow without the code. Its issue's description lists them\nfirst, and the work in flight counts the item as waiting while no work under it moves. Leave\nout a wait once it is over, and one that an issue finishing ends, which is a blocker of the\nitem's issue. Absent or empty, the roadmap names none.",
+              "description": "What it waits for before work on it starts or goes on, and who brings it, such as a release\nor another team's step: one wait an entry, one line of inline Markdown, in words\nthe people following the board follow without the code. Its issue's description lists them\nbefore the brief, and the work in flight counts the item as waiting while no work under it moves. Leave\nout a wait once it is over, and one that an issue finishing ends, which is a blocker of the\nitem's issue. Absent or empty, the roadmap names none.",
               "items": {
                 "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$",
                 "type": "string"
@@ -97,6 +97,15 @@
                 }
               ],
               "description": "What it is for, which its issue's description draws below a link to `source`, where the\nspecification the work follows stays."
+            },
+            "decisions": {
+              "default": [],
+              "description": "What people have to decide before work on it starts or goes on, and can decide now: one\ndecision an entry, one line of inline Markdown naming who decides, in words the people\nfollowing the board follow without the code. The work in flight asks for each among what\nwaits on a person, and its issue's description lists them first. Leave out a decision once it\nis made, and name one that something else has to come before in `awaits` until it can be made.\nAbsent or empty, the roadmap leaves none.",
+              "items": {
+                "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$",
+                "type": "string"
+              },
+              "type": "array"
             },
             "key": {
               "description": "Its key, text without whitespace that names the item for good: the item's issue is found by\nit, and a key that comes back to the roadmap names the item that left it.",

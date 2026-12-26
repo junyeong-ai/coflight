@@ -19,7 +19,7 @@ use coflight_multica::{
 use jiff::Timestamp;
 
 use crate::branches::Absent;
-use crate::roadmap::Awaited;
+use crate::roadmap::RoadmapLines;
 use crate::scope_notice::{self, SharedScope};
 use crate::snapshot::Published;
 use crate::{issue_branch, issue_comment, roadmap, work};
@@ -508,14 +508,22 @@ impl WorkInFlight {
 
     /// The issues in `blocked` with no unfinished blocker: what they wait on is no issue, so no issue
     /// finishing releases them. One left under a finished item is not among them: whether its work
-    /// goes on at all comes before what it waits on.
+    /// goes on at all comes before what it waits on. Nor is an item whose roadmap says which
+    /// decision it waits on ([`WorkInFlight::left_to_decide`]).
     pub(crate) fn waiting_on_no_issue(&self) -> Vec<Listed<'_, ()>> {
         self.listed(|tracked| {
             (tracked.issue.status == StatusKey::blocked()
                 && tracked.waits_on().next().is_none()
-                && tracked.finished_item_above().is_none())
+                && tracked.finished_item_above().is_none()
+                && tracked.left_to_decide().is_none())
             .then_some(())
         })
+    }
+
+    /// The issues of the items whose roadmap leaves people a decision, started or not, with each
+    /// decision.
+    pub(crate) fn left_to_decide(&self) -> Vec<Listed<'_, RoadmapLines>> {
+        self.listed(Tracked::left_to_decide)
     }
 
     /// The issues left under a finished item issue, with that item issue: only a person can tell
@@ -570,7 +578,7 @@ impl WorkInFlight {
             || self.sub_issue_under_way(&item.issue)
         {
             ItemWork::UnderWay
-        } else if Awaited::of(&item.issue) != Awaited::Nothing {
+        } else if roadmap::waits(&item.issue) {
             ItemWork::Waiting
         } else if item.issue.assignee.is_some() {
             ItemWork::UnderWay
@@ -626,12 +634,14 @@ impl WorkInFlight {
         pairs
     }
 
-    /// What waits on a person to decide: what is out of order and nothing but a person ends. Issues
+    /// What waits on a person to decide: the decisions roadmaps leave people, and what is out of
+    /// order and nothing but a person ends. Issues
     /// naming the same scopes are not among it, since a scope notice tells their sessions of each
     /// other, nor is a started roadmap item under which nothing is under way, since a plan rests
     /// between its pieces of work.
     pub(crate) fn decisions(&self) -> Decisions<'_> {
         Decisions {
+            left_to_decide: self.left_to_decide(),
             stopped: self.stopped(),
             waiting: self.waiting_on_no_issue(),
             absent: self.absent(),
@@ -715,7 +725,7 @@ impl WorkInFlight {
             };
             if !tracked.under_way {
                 area.not_started += 1;
-                if Awaited::of(&tracked.issue) != Awaited::Nothing {
+                if roadmap::waits(&tracked.issue) {
                     area.not_started_waiting.push(item);
                 }
                 if area.next.is_none() && roadmap::order_of(&tracked.issue).is_some() {
@@ -769,6 +779,7 @@ impl WorkInFlight {
 /// What waits on a person to decide, each kind with the issues it holds. An issue left under a
 /// finished item is in no other kind.
 pub(crate) struct Decisions<'a> {
+    pub(crate) left_to_decide: Vec<Listed<'a, RoadmapLines>>,
     pub(crate) stopped: Vec<Listed<'a, &'a IssueRun>>,
     pub(crate) waiting: Vec<Listed<'a, ()>>,
     pub(crate) absent: Vec<Listed<'a, Absent>>,
@@ -779,7 +790,8 @@ pub(crate) struct Decisions<'a> {
 
 impl Decisions<'_> {
     pub(crate) fn count(&self) -> usize {
-        self.stopped.len()
+        self.left_to_decide.len()
+            + self.stopped.len()
             + self.waiting.len()
             + self.absent.len()
             + self.left_under_finished.len()
@@ -792,12 +804,13 @@ impl Decisions<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemWork {
     /// Work under it is under way, or it is the work itself: it records a branch, or somebody has it
-    /// and its roadmap names nothing it awaits.
+    /// and its roadmap names nothing it waits for.
     UnderWay,
-    /// It is `blocked`, or no work under it is under way and its roadmap names what it awaits.
+    /// It is `blocked`, or no work under it is under way and its roadmap names what it waits for, a
+    /// decision left to people or anything else.
     Waiting,
-    /// Nobody has it, no work under it is under way and its roadmap names nothing it awaits, such as
-    /// one whose last sub-issue landed while the roadmap still plans it.
+    /// Nobody has it, no work under it is under way and its roadmap names nothing it waits for, such
+    /// as one whose last sub-issue landed while the roadmap still plans it.
     Resting,
 }
 
@@ -840,11 +853,11 @@ pub(crate) struct Area<'a> {
     pub(crate) under_way: Vec<AreaItem<'a>>,
     /// The started items waiting ([`ItemWork::Waiting`]).
     pub(crate) waiting: Vec<AreaItem<'a>>,
-    /// The started items under which nothing is under way or awaited ([`ItemWork::Resting`]).
+    /// The started items under which nothing is under way or waited for ([`ItemWork::Resting`]).
     pub(crate) resting: Vec<AreaItem<'a>>,
     /// How many items have not started.
     pub(crate) not_started: usize,
-    /// Those of them the roadmap names something they await for.
+    /// Those of them the roadmap names something they wait for.
     pub(crate) not_started_waiting: Vec<AreaItem<'a>>,
     /// The item not started with the lowest place, when one records a place: the next, when the
     /// roadmap lists each area's items in the order work takes them.
@@ -888,6 +901,14 @@ impl Tracked {
             && planned_item(&self.issue)
             && !issue_branch::records_one(&self.issue)
             && self.issue.assignee.is_none()
+    }
+
+    /// What its roadmap leaves people to decide about its item, when it is the issue of an item the
+    /// roadmap plans and there is any.
+    fn left_to_decide(&self) -> Option<RoadmapLines> {
+        planned_item(&self.issue)
+            .then(|| RoadmapLines::decisions(&self.issue))
+            .filter(|decisions| !decisions.names_nothing())
     }
 
     /// Whether its status is in the started category.

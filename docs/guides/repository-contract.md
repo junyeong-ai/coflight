@@ -143,8 +143,12 @@ timeout = "1m"
   the sub-issues under it ([Put the roadmap on the board](local-sessions.md#put-the-roadmap-on-the-board)).
   A name has no whitespace at either end, and spell each area one way: Multica takes names that differ
   only in case for one label.
+- `decisions` names what people have to decide before work on the item starts or goes on, and who decides,
+  one line a decision. The [work in flight](work-in-flight.md#what-waits-on-a-person) asks for each first, so
+  give one only once it can be decided: while it waits for something else, such as a measurement, name that
+  in `awaits`. Stop printing one once it is made.
 - `awaits` names what the item waits for before work on it starts or goes on, and who brings it, one
-  line a wait: a release, an answer, another repository's step. Without it, an item whose landed work
+  line a wait: a release, another repository's step. Without it, an item whose landed work
   waits for a release reads on the board just as one whose next step nobody has taken up. Give it from
   where the roadmap already keeps its waits, and stop printing one once it is over: Coflight never
   judges whether it came. A wait that an issue finishing ends is a blocker of the item's issue, set on
@@ -168,7 +172,8 @@ timeout = "1m"
 ```json
 {"version": 1, "ordered": true, "items": [
   {"state": "planned", "key": "sign-in", "title": "로그인: 이메일로 받은 링크로 로그인할 수 있다",
-   "area": "계정", "awaits": ["메일 팀이 새 발송 도메인을 엽니다."], "source": "https://example.com/acme/app/blob/main/ROADMAP.md#sign-in",
+   "area": "계정", "decisions": ["제품 담당자가 링크의 유효 시간을 10분과 1시간 가운데 고릅니다."],
+   "awaits": ["메일 팀이 새 발송 도메인을 엽니다."], "source": "https://example.com/acme/app/blob/main/ROADMAP.md#sign-in",
    "brief": {"background": ["지금은 비밀번호로만 로그인해서, 비밀번호를 잊으면 재설정부터 해야 한다."],
              "goal": ["로그인 화면에서 이메일을 넣으면 받은 링크로 바로 로그인한다."],
              "non_goals": ["비밀번호 로그인은 그대로 둔다."],

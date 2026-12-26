@@ -244,10 +244,10 @@ coflight roadmap
   puts it on the issue it starts. Coflight creates a missing label and never deletes, renames or recolours
   one, since people may use it; an item that changes area has the old area's label taken off its issues.
 - In a roadmap that says it is `ordered`, the item issue also records its place in its area, and one
-  whose item `awaits` something records what. All three follow the roadmap even after a branch takes the
-  item issue over. The description lists what the item awaits first, under `Waiting for`.
+  whose item names `decisions` or `awaits` something records them. All follow the roadmap even after a branch
+  takes the item issue over. The description lists them first, under `To decide` and `Waiting for`.
 - An item issue a person keeps open, in `backlog` or in a status of its project's own workflow, after the
-  roadmap says the item was done or dropped gives up its place and what it awaits, and the
+  roadmap says the item was done or dropped gives up its place, its decisions and what it awaits, and the
   [work in flight](work-in-flight.md#what-waits-on-a-person) lists it for a person to close.
 - An item the roadmap plans whose issue is finished, because people ended it or the work that took it
   over landed, gets no other issue. The work in flight lists the issue until a person reopens it or the
@@ -258,7 +258,7 @@ coflight roadmap
 - Closing an item issue, Coflight leaves one comment opening with `/note` saying why, with the roadmap's
   `reason` line when it gives one. The same holds when a work verb closes it after its last sub-issue.
 - While the roadmap still plans an item, its issue stays in progress even when all its sub-issues are
-  finished. [Work in flight](work-in-flight.md#the-roadmap-by-area) says what the item awaits, or, when the
+  finished. [Work in flight](work-in-flight.md#the-roadmap-by-area) says what the item waits for, or, when the
   roadmap names nothing, that no sub-issue of it is in progress.
 - Coflight does not reopen an issue it closed on a `done` answer, nor one a person closed on the board. To
   reopen one, move it to an unfinished status.

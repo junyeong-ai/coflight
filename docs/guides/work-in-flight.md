@@ -32,10 +32,11 @@ sub-issues, and it shows in the roadmap alone. One somebody has, or that records
 
 ### What waits on a person
 
-Only what is out of order and nothing but a person ends.
+Only what nothing but a person ends: the decisions a roadmap leaves people, then what is out of order.
 
 | Kind | What it holds |
 |---|---|
+| Roadmap items waiting for a decision (`결정을 기다리는 로드맵 항목`) | Item issues whose roadmap [names a decision](repository-contract.md#declare-the-roadmap), started or not, with each decision. Answer in a comment on the issue; it leaves the list once the roadmap stops naming the decision. A `blocked` one is listed here alone |
 | Stopped runs (`멈춘 실행`) | Issues an agent or squad holds with no run going, whose last run failed or was cancelled |
 | Waiting on no blocker (`차단 이슈 없이 기다리는 이슈`) | Issues in `blocked` with no unfinished blocker, and their latest comment. Like a `coflight work wait` with only a reason and no `--on`, no issue finishing frees them |
 | Issues whose branch is gone (`branch를 찾을 수 없는 이슈`) | Issues whose branch the repository's branch facts told about before and now cannot, while neither the checkout that ran `coflight branches` nor the remote holds it, and since when. Close the issue if its work is over, or move its record to the branch the work went on with `coflight work start --issue <key> --rebind` there |
@@ -61,16 +62,16 @@ item the roadmap no longer plans is not counted.
   (`진행 중인 하위 이슈 없음`) and not started, and, when the roadmap is ordered, the next item
   (`다음 항목`): the one not started with the lowest place in its area.
 - An item is under way while a sub-issue of it is, while it records a branch, or while somebody has it. With
-  no work moving, one whose roadmap names [what it awaits](repository-contract.md#declare-the-roadmap) is
+  no work moving, one whose roadmap names [what it waits for](repository-contract.md#declare-the-roadmap) is
   waiting, as a `blocked` one is. One left over is there to take up, may be done, or waits on something the
   roadmap does not say.
-- Of the items not started, those whose roadmap names what they await follow in brackets: `5 (기다림 2)`.
+- Of the items not started, those whose roadmap names what they wait for follow in brackets: `5 (기다림 2)`.
 - The last row, `로드맵 항목 밖의 작업`, is the work under no item issue: work the roadmap plans no item for, or
   linked to none by mistake. Its area is not known, so an area with nothing under way may still have work
   there. Work with an issue above it that was not gathered, finished or in a project not gathered, is not
   counted, and sub-issues in a project not gathered are not seen.
-- Then every started item, and every item not started that awaits something, with all it awaits, its last record
-  and latest comment, and the scopes it plans. The other items not started are only counted; the board lists
+- Then every started item, and every item not started that waits for something, with all it waits for, its
+  last record and latest comment, and the scopes it plans. The other items not started are only counted; the board lists
   them.
 
 ### Reading the rest
@@ -88,7 +89,7 @@ item the roadmap no longer plans is not counted.
   published it, and its planned scopes
   ([Publish work before you push](local-sessions.md#publish-work-before-you-push)). A snapshot holds while
   its issue is unfinished, so whether its work is still going shows by its status, assignee and runs.
-- An item issue somebody has whose roadmap names what it awaits says so in its status column (`기다림: …`):
+- An item issue somebody has whose roadmap names what it waits for says so in its status column (`기다림: …`):
   the first wait and how many more there are. The roadmap lists them all.
 - It reads the timeline of every issue under way, and runs only for those an agent or squad holds. What
   Multica did not give shows as "읽을 수 없음", and the doc's head gives their count.

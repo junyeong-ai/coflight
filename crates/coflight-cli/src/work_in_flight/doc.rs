@@ -17,7 +17,7 @@ use super::{
     Recorded, RoadmapByArea, Runs, SHOWN, Tracked, WorkInFlight,
 };
 use crate::planned_scopes::Planned;
-use crate::roadmap::{self, Awaited};
+use crate::roadmap::{self, RoadmapLines};
 use crate::snapshot::{self, Published, ScopesFrom};
 use crate::{marker, sha256};
 
@@ -203,13 +203,29 @@ fn counts(groups: &[Group]) -> String {
 }
 
 /// What waits on a person to decide, each kind in a table when there are any, under what the
-/// person can do about it: first about pieces of work, then about roadmap items.
+/// person can do about it: first the decisions roadmaps leave people, then what is out of order
+/// about pieces of work and about roadmap items.
 fn for_a_person(body: &mut String, decisions: &Decisions<'_>, time: &impl Fn(Timestamp) -> String) {
     body.push_str("\n## 사람이 정할 일\n");
     if decisions.count() == 0 {
         body.push_str("\n없습니다.\n");
         return;
     }
+    explained_table(
+        body,
+        "### 결정을 기다리는 로드맵 항목",
+        "이 결정이 나와야 작업을 시작하거나 이어 갈 수 있습니다. 이슈의 설명을 읽고 결정을 댓글로 남겨 주세요. \
+         로드맵이 그 결정을 반영하면 이 목록에서 빠집니다.",
+        &["항목", "프로젝트", "정할 것"],
+        &decisions.left_to_decide,
+        |entry| {
+            vec![
+                issue_cell(&entry.tracked.issue),
+                group_cell(&entry.group.grouping),
+                line_cells(&entry.fact).join("<br>"),
+            ]
+        },
+    );
     about_work(body, decisions, time);
     about_items(body, decisions);
 }
@@ -427,13 +443,13 @@ fn area_counts(body: &mut String, roadmap: &RoadmapByArea<'_>) {
 }
 
 /// A column of the table of a roadmap's items. One that only some roadmaps fill, such as what an
-/// item awaits, is left out of a table no row of which fills it.
+/// item waits for, is left out of a table no row of which fills it.
 #[derive(Debug, Clone, Copy)]
 enum ItemColumn {
     Area,
     Item,
     Status,
-    Awaits,
+    Waits,
     SubIssues,
     Recorded,
     Comment,
@@ -445,7 +461,7 @@ impl ItemColumn {
         Self::Area,
         Self::Item,
         Self::Status,
-        Self::Awaits,
+        Self::Waits,
         Self::SubIssues,
         Self::Recorded,
         Self::Comment,
@@ -457,7 +473,7 @@ impl ItemColumn {
             Self::Area => "영역",
             Self::Item => "항목",
             Self::Status => "상태",
-            Self::Awaits => "기다리는 것",
+            Self::Waits => "기다리는 것",
             Self::SubIssues => "끝나지 않은 하위 이슈",
             Self::Recorded => "마지막 기록",
             Self::Comment => "최근 댓글",
@@ -468,7 +484,7 @@ impl ItemColumn {
     fn filled_by(self, item: &Tracked) -> bool {
         match self {
             Self::Area | Self::Item | Self::Status | Self::SubIssues | Self::Recorded => true,
-            Self::Awaits => Awaited::of(&item.issue) != Awaited::Nothing,
+            Self::Waits => roadmap::waits(&item.issue),
             Self::Comment => {
                 matches!(&item.recorded, Recorded::At(latest) if latest.comment.is_some())
             }
@@ -495,7 +511,7 @@ impl ItemColumn {
                     status
                 }
             }
-            Self::Awaits => awaits_cell(tracked),
+            Self::Waits => waits(tracked).join("<br>"),
             Self::SubIssues => item.unfinished_sub_issues.to_string(),
             Self::Recorded => recorded_cell(tracked, time),
             Self::Comment => comment_cell(tracked, Some(COMMENT_SHOWN)),
@@ -843,36 +859,39 @@ fn snapshot_text(tracked: &Tracked) -> String {
 }
 
 /// The issue's status, and, for a roadmap item's issue that waits or rests ([`ItemWork`]), what its
-/// roadmap says it awaits first, or that no sub-issue of it is under way.
+/// roadmap says it waits for first, or that no sub-issue of it is under way.
 fn status_cell(tracked: &Tracked, work: &WorkInFlight) -> String {
     let status = format!("`{}`", tracked.issue.status);
     if roadmap::item_key(&tracked.issue).is_none() {
         return status;
     }
-    let why = match (work.item_work(tracked), Awaited::of(&tracked.issue)) {
+    let why = match (work.item_work(tracked), &waits(tracked)[..]) {
         (ItemWork::Resting, _) => NONE_UNDER_WAY.to_owned(),
-        (ItemWork::UnderWay, _) | (ItemWork::Waiting, Awaited::Nothing) => return status,
-        (ItemWork::Waiting, Awaited::Unreadable) => "기다림: 읽을 수 없음".to_owned(),
-        (ItemWork::Waiting, Awaited::Waits { first, others }) => {
-            let first = cell(first.trim());
-            match others.len() {
-                0 => format!("기다림: {first}"),
-                more => format!("기다림: {first} 외 {more}건"),
-            }
+        (ItemWork::UnderWay, _) | (ItemWork::Waiting, []) => return status,
+        (ItemWork::Waiting, [wait]) => format!("기다림: {wait}"),
+        (ItemWork::Waiting, [first, others @ ..]) => {
+            format!("기다림: {first} 외 {}건", others.len())
         }
     };
     format!("{status}<br>{why}")
 }
 
-fn awaits_cell(tracked: &Tracked) -> String {
-    match Awaited::of(&tracked.issue) {
-        Awaited::Nothing => String::new(),
-        Awaited::Unreadable => "읽을 수 없음".to_owned(),
-        Awaited::Waits { first, others } => std::iter::once(&first)
-            .chain(&others)
-            .map(|wait| cell(wait.trim()))
-            .collect::<Vec<_>>()
-            .join("<br>"),
+/// What the roadmap says the item of the issue waits for, the decisions it leaves people first.
+fn waits(tracked: &Tracked) -> Vec<String> {
+    [
+        RoadmapLines::decisions(&tracked.issue),
+        RoadmapLines::awaits(&tracked.issue),
+    ]
+    .iter()
+    .flat_map(line_cells)
+    .collect()
+}
+
+/// Each of `lines` as it stands in a table cell.
+fn line_cells(lines: &RoadmapLines) -> Vec<String> {
+    match lines {
+        RoadmapLines::Lines(lines) => lines.iter().map(|line| cell(line.trim())).collect(),
+        RoadmapLines::Unreadable => vec!["읽을 수 없음".to_owned()],
     }
 }
 
@@ -1282,6 +1301,61 @@ mod tests {
                 && app.contains("| [APP-4](mention://issue/issue-4) Work 4 | [APP-3](mention://issue/issue-3) Work 3 | `in_progress` |")
                 && !app.contains("`todo`")
                 && rows_in(app) == 4,
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_doc_asks_first_for_the_decisions_a_roadmap_leaves_people_and_for_nothing_else_of_their_items()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        let item = |number: u32, status: &str, metadata: serde_json::Value| {
+            let mut item = issue(number, Some("p-app"), status, number);
+            item["metadata"] = metadata;
+            item["metadata"]["coflight.roadmap_item"] = json!(format!("item-{number}"));
+            item
+        };
+        let picks = json!(["Lee picks a | b", "Kim names the owner"]).to_string();
+        let lines = |line: &str| json!([line]).to_string();
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [
+                item(1, "blocked", json!({"coflight.roadmap_decisions": picks})),
+                item(2, "todo", json!({
+                    "coflight.roadmap_decisions": lines("Lee approves the budget"),
+                    "coflight.roadmap_awaits": lines("The bank opens the account"),
+                })),
+                item(3, "todo", json!({"coflight.roadmap_awaits": lines("The mail team's step")})),
+                issue(4, Some("p-app"), "blocked", 4),
+            ], "has_more": false}),
+        );
+
+        let work = super::super::gather(&multica, app(&multica)).unwrap();
+        let viewer = multica.signed_in_user().unwrap();
+        let shown = render(&work, &viewer, &TimeZone::UTC);
+
+        assert!(shown.contains("- 사람이 정할 일 3건."), "{shown}");
+        let asked = part(&shown, "사람이 정할 일");
+        assert!(
+            asked.contains("\n\n### 결정을 기다리는 로드맵 항목\n")
+                && asked.find("### ") == asked.find("### 결정을")
+                && asked.contains("| [APP-1](mention://issue/issue-1) Work 1 | App | Lee picks a \\| b<br>Kim names the owner |")
+                && asked.contains("| [APP-2](mention://issue/issue-2) Work 2 | App | Lee approves the budget |")
+                && !asked.contains("APP-3"),
+            "{shown}"
+        );
+        let blocked = section(asked, "### 차단 이슈 없이 기다리는 이슈");
+        assert!(
+            blocked.contains("APP-4") && !blocked.contains("APP-1"),
+            "{shown}"
+        );
+        let roadmap = part(&shown, "영역별 로드맵");
+        assert!(
+            roadmap.contains("| 영역 없음 | 0 | 1 | 0 | 2 (기다림 2) |")
+                && roadmap.contains("| Lee approves the budget<br>The bank opens the account |"),
             "{shown}"
         );
     }
