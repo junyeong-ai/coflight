@@ -399,9 +399,9 @@ What to know:
   request that changes the work until that person decides.
 - Only comments put into the session are marked read. When Multica cannot be reached, nothing goes in, the
   session's work is not held, and the comments are read next time.
-- Without `--hook`, it prints what it received and marks it read, for a person or a script reading
-  directly. Called where its output reaches no session, such as a git hook or a script that discards
-  output, it marks comments read that the session never sees.
+- Without `--hook`, it prints the same under the same heading and marks it read, for a session whose
+  agent CLI runs no hook, a person or a script. Called where its output reaches no session, such as a git
+  hook or a script that discards output, it marks comments read that the session never sees.
 - When no issue records the branch and it has commits the base branch lacks, the hook tells the session
   once, with the commands that link the work to an issue ([Issue branch](#issue-branch)). It links nothing
   itself. Commits made outside a session, a session whose agent CLI runs no project hooks, and a repository

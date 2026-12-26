@@ -293,7 +293,7 @@ fn add_context(out: &mut dyn Write, event: Event, context: &str) -> Result<(), H
 
 /// Who the session answers to, which says how it is to take the comments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reader {
+pub(super) enum Reader {
     /// A local session, where a person decides.
     LocalSession,
     /// A Multica run, which no person is in.
@@ -302,7 +302,7 @@ enum Reader {
 
 impl Reader {
     /// What tells the session of the issue `key` what the comments are and how to take them.
-    fn preamble(self, key: &IssueKey) -> String {
+    pub(super) fn preamble(self, key: &IssueKey) -> String {
         let (which, decisions) = match self {
             Self::LocalSession => (
                 "that this checkout has not read",

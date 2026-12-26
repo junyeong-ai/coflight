@@ -544,7 +544,8 @@ impl WorktreeComments {
     }
 }
 
-/// As `coflight new-comments` prints it: each issue's new comments under a line naming it, or
+/// As `coflight new-comments` prints it: each issue's new comments under what its hook tells a
+/// local session of them, since a session runs it itself where its agent CLI runs no hook, or
 /// nothing when there is nothing new.
 impl fmt::Display for WorktreeComments {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -553,11 +554,10 @@ impl fmt::Display for WorktreeComments {
             if let Ok(Some(IssueComments { key, unread })) = read
                 && !unread.heard().is_empty()
             {
-                let gap = if text.is_empty() { "" } else { "\n" };
-                let _ = writeln!(
-                    text,
-                    "{gap}New comments on {key} that this checkout has not read, oldest first:"
-                );
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&hook::Reader::LocalSession.preamble(key));
                 describe_heard(&mut text, unread.heard());
             }
         }
@@ -1060,7 +1060,7 @@ esac
         let multica = Multica::new(multica);
         let checkout = Git::discover(&work).unwrap();
 
-        let shown = "New comments on APP-1 that this checkout has not read, oldest first:\n\n- c1 by Lee at 2026-12-04T10:01:00Z:\n  Keep the label.\n";
+        let shown = told_of_app_1("\n- c1 by Lee at 2026-12-04T10:01:00Z:\n  Keep the label.\n");
         let unshown = of_worktrees(&checkout, &multica, true).unwrap();
         assert_eq!(unshown.to_string(), shown);
         drop(unshown);
@@ -1105,7 +1105,7 @@ esac
         let after = of_worktrees(&checkout, &multica, true).unwrap();
         assert_eq!(
             after.to_string(),
-            "New comments on APP-1 that this checkout has not read, oldest first:\n\n- c2 by Lee at 2026-12-04T10:02:00Z:\n  Drop it after all.\n"
+            told_of_app_1("\n- c2 by Lee at 2026-12-04T10:02:00Z:\n  Drop it after all.\n")
         );
         assert_eq!((asked("issue-1"), asked("issue-2")), (3, 2));
     }
@@ -1158,7 +1158,7 @@ esac
         list_recording(root, 2, 1);
         assert_eq!(
             read(),
-            "New comments on APP-1 that this checkout has not read, oldest first:\n\n- late by Lee at 2026-12-04T10:01:30Z:\n  late\n"
+            told_of_app_1("\n- late by Lee at 2026-12-04T10:01:30Z:\n  late\n")
         );
         list_recording(root, 3, 1);
         assert_eq!(read(), "");
@@ -1245,7 +1245,7 @@ esac
         worktree.mark_read().unwrap();
         assert_eq!(
             shown,
-            "New comments on APP-1 that this checkout has not read, oldest first:\n\n- c1 by Lee at 2026-12-04T10:01:00Z:\n  c1\n"
+            told_of_app_1("\n- c1 by Lee at 2026-12-04T10:01:00Z:\n  c1\n")
         );
     }
 
@@ -1633,6 +1633,11 @@ esac
             ),
             ["r2"]
         );
+    }
+
+    /// `comments`, as printed for APP-1.
+    fn told_of_app_1(comments: &str) -> String {
+        hook::Reader::LocalSession.preamble(&app_1().key) + comments
     }
 
     fn comment(id: &str, second: i64) -> Comment {

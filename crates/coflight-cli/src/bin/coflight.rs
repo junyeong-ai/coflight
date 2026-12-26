@@ -52,9 +52,9 @@ enum Command {
     /// issue has to act on, goes through `coflight ask`, which starts it.
     Note(coflight_cli::NoteArgs),
     /// Print the comments on this checkout's issue it has not read, and the replies to the
-    /// questions the issue asked, oldest first, and mark them read. Prints nothing when there is
-    /// nothing new. `--hook` answers a Claude Code or Codex hook in the form the agent CLI adds to
-    /// the session.
+    /// questions the issue asked, oldest first, under a note on how to take them, and mark them
+    /// read. Prints nothing when there is nothing new. `--hook` answers a Claude Code or Codex hook
+    /// in the form the agent CLI adds to the session.
     NewComments(coflight_cli::NewCommentsArgs),
     /// Move the issue the checkout's branch records as its work moves on, as the repository's tooling
     /// calls it: `start`, `review`, `wait`, `note`, `land`, `drop`. Each keeps the issue's status and
