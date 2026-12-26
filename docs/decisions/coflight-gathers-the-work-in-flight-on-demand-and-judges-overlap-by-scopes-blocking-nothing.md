@@ -50,9 +50,8 @@ On 2026-12-03 the maintainer widened the work in flight to the workspace:
 > multica 기반으로 작업하면서도 전체 작업 계획이나 진행상황을 효과적으로 충돌, 중복 관리하면서
 > 시인성 가독성 좋게 인간 관리자, 운영자가 이해하기 좋게 multica에 이슈나 작업 진행 상황이 관리가 되어야돼
 
-On 2026-12-10 the maintainer chose to judge overlap by scopes only and drop changed paths. That question and answer are
-in the Context of
-[coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md](coflight-centers-on-showing-and-coordinating-the-work-in-flight-and-leaves-commits-to-the-repository.md).
+On 2026-12-10 the maintainer chose to judge overlap by scopes only. Nothing read the changed paths a snapshot could
+carry, and each change of a file would have written them to the board.
 
 ## Decision
 

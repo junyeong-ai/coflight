@@ -35,31 +35,17 @@ A path two issues both change is no ground for a notice: shared files make nearl
 - One read position per clone means a coordinator reading with `--all` takes the comments meant for that clone's other
   agents. Asked whether to add a read that leaves the position where it is, the maintainer chose "지금은 두지 않는다
   (권장)".
-- Four findings on publishing: the scopes command accepted any string; `--clear` could neither name its issue nor clear
-  a finished one; two clones recording the same branch at once both succeeded; a notice whose metadata write failed
-  could never be withdrawn. The maintainer had Coflight fix all four, as the chosen answer explained:
-
-  > ① 기준 커밋의 계약 [scopes]가 받는 범위 접두를 선언하고 그 밖의 범위가 나오면 게시가 아무것도 쓰지 않는다(coflight.toml에
-  > 필드 추가). ② publish --clear --issue <키>를 같은 저장소의 어느 checkout에서나, 끝난 이슈에도 부를 수 있게 한다. ③ 브랜치를
-  > 기록한 뒤 다시 읽어, 같은 브랜치를 기록한 다른 이슈가 있으면 번호가 작은 이슈가 갖고 진 쪽은 기록을 지우고 거절한다(진
-  > 이슈를 닫는 것은 만든 쪽). ④ 알림을 달기 전에 의도를 스냅숏에 기록하고, clear는 상대 이슈의 실제 알림을 찾아 거둔다.
-
+- A branch could widen its own scopes, and an issue whose checkout is gone could not be cleared. The maintainer had
+  the contract at the base commit declare the prefixes a scope may have, any checkout of the repository clear an issue,
+  and the issue with the lower number keep a branch two record at once.
 - Two pieces of work may both plan to change something neither has touched yet, and no notice or work in flight shows
   the overlap until one of them does. How to handle planned scopes.
   - Options: "이슈에 선언하는 길을 27번으로 (권장)", "저장소의 범위 명령에 맡긴다", "지금은 받지 않는다"
   - Chosen: "이슈에 선언하는 길을 27번으로 (권장)"
 
-On 2026-12-10 the maintainer dropped changed paths from the snapshot; why is in
-[coflight-gathers-the-work-in-flight-on-demand-and-judges-overlap-by-scopes-blocking-nothing.md](coflight-gathers-the-work-in-flight-on-demand-and-judges-overlap-by-scopes-blocking-nothing.md).
-
-**2026-12-11: published on change, for the work's lifetime.** A snapshot held for a time its publisher gave, so a
-periodic job had to renew it. The maintainer asked whether such a job is worth keeping, and then said:
-
-> 지금 측정되었거나 우리가 다양한 시나리오 관점으로 심층 분석 규명해서 지금 장기적 관점으로 부채를 남기지 않고 최적으로 재설계
-> 하자
-
-In use, snapshots expired on issues still in progress or blocked, while finished issues kept theirs. No snapshot named
-an agent session, since a job publishes outside any, and no checkout took over another's work.
+**2026-12-11: published on change, for the work's lifetime.** With a time a snapshot held for, renewed by a periodic
+job, snapshots expired on issues still in progress or blocked while finished issues kept theirs, and none named an
+agent session, since a job publishes outside any.
 
 - Options: "바뀔 때 게시 + 일의 수명 (권장)", "Coflight hook이 바뀔 때 게시", "스냅숏·범위 알림을 접는다"
 - Chosen: "바뀔 때 게시 + 일의 수명 (권장)"

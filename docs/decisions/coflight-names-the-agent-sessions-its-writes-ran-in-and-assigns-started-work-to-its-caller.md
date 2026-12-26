@@ -9,8 +9,8 @@ created: 2026-12-09
 
 ## Context
 
-The maintainer decided this on 2026-12-09, and kept sessions across publishes made outside a session on 2026-12-10. On
-2026-12-09 the maintainer asked:
+The maintainer decided this on 2026-12-09, and on 2026-12-10 that a publish outside any session keeps the sessions a
+snapshot names. On 2026-12-09 the maintainer asked:
 
 > 그리고 현재 잘 작업이 되어 멀티카 기반으로 사람과 에이전트 모두 식별하고 작업 가시성 높게 이해하고, 필요시 스티어링이나 조정할수
 > 있는지 검토하고 추가 개선 영역 검토해
@@ -33,16 +33,9 @@ the `/note` prefix is forgotten, and explains the prefix nowhere in what is inst
 - Options: "`coflight note <키>` 명령을 더한다 (권장)", "도움말에 한 줄만 더한다", "하지 않는다"
 - Chosen: "`coflight note <키>` 명령을 더한다 (권장)"
 
-On 2026-12-10: a publish outside any session, such as a scheduler's, cleared the sessions a snapshot named, and two
-publishers taking turns kept rewriting it. Whether such a publish keeps them. Chosen: "세션을 유지하되 유효 기간을 둔다
-(권장)"
-
-On 2026-12-11 the maintainer decided that a snapshot holds while its issue is unfinished, so the sessions it keeps hold
-as long; why is in
+A publish outside any session, such as a scheduler's, that cleared the sessions a snapshot names would leave two
+publishers taking turns rewriting it. How long a snapshot holds, and its sessions with it, is in
 [checkouts-publish-their-work-to-their-issues-and-issues-tell-each-other-of-shared-scopes-and-questions.md](checkouts-publish-their-work-to-their-issues-and-issues-tell-each-other-of-shared-scopes-and-questions.md).
-
-On 2026-12-12: where verbs run from a scheduled pass, every comment said "세션: 에이전트 세션을 찾지 못했습니다.", which
-reads as a failure. The maintainer had that line dropped.
 
 ## Decision
 

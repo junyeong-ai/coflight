@@ -21,31 +21,14 @@ carry every repository's specifics.
 - Options: "세 층 경계로 정리 (권장)", "로드맵·중복 영역까지 흡수", "관찰만 하고 결정은 미루기"
 - Chosen: "세 층 경계로 정리 (권장)"
 
-**2026-12-06: the center.** In use, only publishing, the work in flight and questions were called. The parts of Coflight
-that committed, and the unattended runs, were never used in real work, and a commit procedure of Coflight's own cannot
-keep a repository's per-decision commits and reviewed merges.
+**2026-12-06: the center.** In use, only publishing, the work in flight and questions were called, and a commit
+procedure of Coflight's own cannot keep a repository's per-decision commits and reviewed merges. The maintainer
+centered Coflight on showing and coordinating.
 
-- Options: "보이기·조정에 집중, 단계 도구는 동결 (권장)", "지금 범위 유지, 채택을 기다림", "단계 도구·래퍼를 걷어냄"
-- Chosen: "보이기·조정에 집중, 단계 도구는 동결 (권장)"
-
-**2026-12-10: removal and unattended runs.** The commit tools were still unused, and the MCP server was registered
-nowhere. Asked when to remove the commit tools, the maintainer chose "지금 걷어낸다 (권장)".
-
-- Question: "동결한 쪽 말고도 쓰는 곳이 없는 표면이 확인됐다. MCP 서버 전체(어디에도 등록 없음, CLI가 같은 일을 함), 경로
-  겹침([…] 휴리스틱), 스냅숏의 변경 경로 목록(읽는 곳 없음, 파일을 바꿀 때마다 board에 씀)이다.
-  이번에 어디까지 걷어낼까?"
-- Options: "세 가지 모두 (권장)", "동결분 + MCP 서버", "동결분만"
-- Chosen: "세 가지 모두 (권장)"
-
-On unattended runs the maintainer said:
+**2026-12-10: unattended runs.** Asked whether to design them now or once a team adopts them, the maintainer chose
+"지금 새로 설계해 넣는다", having said:
 
 > 무인실행도 앞으로 지원해야하는데 당장의 상황과 경험만으로 너무 단정지어서 작업하지 않고 이런 방향도 검토해야돼
-
-- Question: "무인 실행(사람 없이 Multica 에이전트에게 맡기는 실행)을 Coflight가 앞으로 어떻게 지원할까? 지금 래퍼는 MCP 단계
-  도구만 commit하도록 샌드박스가 git 쓰기를 막는 구조라, MCP를 걷어내면 그대로는 동작하지 않는다. Multica 기본 런타임은
-  Codex를 전권(danger-full-access)으로 돌리고 승인을 모두 받아들여, 무인 실행에는 실행 보호가 따로 필요하다."
-- Options: "범위에 두고 도입 때 설계 (권장)", "지금 새로 설계해 넣는다", "옛 래퍼·단계 도구를 동결해 남긴다"
-- Chosen: "지금 새로 설계해 넣는다"
 
 **2026-12-10: what Coflight builds.** Left to itself, each repository builds its own validator for the roadmap items
 Coflight reads, which misses rules a schema cannot hold, and its own wrapper that puts board comments into an agent
@@ -104,7 +87,6 @@ sessions reads what is under way and what waits on them to decide.
 
 ## Consequences
 
-- The order and success criteria of the next work live in [implementation-plan.md](../design/implementation-plan.md).
 - Coflight changes no repository's commit and review procedure. Work verbs or branch facts move the board.
 - Conflicts from many records in one file go away when the record moves to Multica or each record gets its own file;
   decision 4 lets the repository choose. Conflicts over early-claimed numbers go away when the repository numbers at
@@ -128,7 +110,6 @@ sessions reads what is under way and what waits on them to decide.
 | Design unattended runs once a team adopts them | Less work now, but the maintainer chose to design them now as something Coflight will support |
 | Observe and decide later | Without a boundary, every request repeats the same weighing |
 | Grow coordination: predict conflicts between branches in flight, or widen scope notices | Where one person's sessions coordinate directly, one more signal on the board goes unused like the others; it is weighed once others work on the board |
-| Measure real use once more before choosing | The maintainer chose without waiting for it |
 
 ## What would reopen it
 
