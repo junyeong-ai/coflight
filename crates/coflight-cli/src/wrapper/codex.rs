@@ -291,6 +291,11 @@ fn overrides(prepared: &Prepared) -> Result<Vec<String>, Refusal> {
     for writable in prepared.writable() {
         filesystem.insert(writable.path.as_ref().to_owned(), "write");
     }
+    // Codex keeps the git directory at a workspace's root read-only, a writable folder above it
+    // or not, unless the profile names it.
+    if let Some(checkout) = &prepared.checkout {
+        filesystem.insert(super::utf8(&checkout.git_dir)?.to_owned(), "write");
+    }
     for path in prepared.git_commands() {
         filesystem.insert(super::utf8(&path)?.to_owned(), "read");
     }
@@ -626,7 +631,7 @@ mod tests {
         let start = checkout.to_str().unwrap();
         assert_eq!(access(workdir.to_str().unwrap()), Some("write"));
         assert_eq!(access("~/.cache/tool"), Some("write"));
-        assert_eq!(access(&format!("{start}/.git")), None);
+        assert_eq!(access(&format!("{start}/.git")), Some("write"));
         assert_eq!(access(&format!("{start}/.git/config")), Some("read"));
         assert_eq!(access(&format!("{start}/.git/hooks")), Some("read"));
         assert_eq!(
