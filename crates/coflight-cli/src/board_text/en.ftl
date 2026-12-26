@@ -11,7 +11,7 @@ work_branch_moved = Moved the branch: `{ $from }` → `{ $to }`
 work_waits_on = Waiting for: { $issues }
 
 branches_moved_back = Moved the status back to what git says.
-branches_moved_back_why = This issue was moved to `{ $from }` on the board, but the repository says its branch is `{ $state }`, so this moves it back to `{ $to }`. To keep it elsewhere, change what git says.
+branches_moved_back_why = This issue was moved to `{ $from }` on the board, but the repository says its branch is `{ $state }`, so this moves it back to `{ $to }`. To keep it elsewhere, change the branch or its pull request to match.
 
 roadmap_item = This is the roadmap item `{ $item }`. Until work on it starts, the title and the description follow [the source]({ $source }), so change them there, and leave your thoughts in a comment.
 roadmap_closed_as_done = The roadmap says this item is done, so this moves the issue to `{ $to }`.
