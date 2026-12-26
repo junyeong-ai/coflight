@@ -1,8 +1,9 @@
 //! The work in flight of a workspace as a Multica doc, for the people who follow the work: what
 //! waits on a person to decide first, then each project's roadmap by area, then the issues under way
 //! by project, all in tables, since Multica's mobile app shows a Mermaid block as code. It ends with
-//! a marker the next write reads: the digest of what it says, so a gathering that found nothing new
-//! writes nothing, and the proof that Coflight wrote it, so a doc a person wrote is never replaced.
+//! a marker the next write reads: the language and the digest of what it says, so a gathering that
+//! found nothing new writes nothing unless another language is asked for, and the proof that Coflight
+//! wrote it, so a doc a person wrote is never replaced.
 
 use std::fmt::Write as _;
 
@@ -142,8 +143,9 @@ pub(crate) fn write(
             let Some(last) = LastWritten::of(&doc.content) else {
                 return Err(DocError::NotWritten(id.clone()));
             };
-            let (content, digest) = written(language.unwrap_or(last.language));
-            if last.digest == digest {
+            let language = language.unwrap_or(last.language);
+            let (content, digest) = written(language);
+            if last.language == language && last.digest == digest {
                 return Ok(Written::Unchanged(id.clone()));
             }
             multica.update_doc(id, doc.revision, &content)?;
@@ -1173,10 +1175,38 @@ mod tests {
                 .contains("| In review, round 1. |")
         );
 
-        keep_doc(root, 4);
+        write_json(
+            root,
+            "doc.json",
+            &json!({"id": "doc-1", "title": "Work in flight", "revision": 4, "content": "# Work in flight\n\nA person's note\n"}),
+        );
+        assert!(matches!(
+            write(&multica, app(&multica), &doc, None, &zone),
+            Err(DocError::NotWritten(id)) if id == DocId::from("doc-1")
+        ));
+    }
+
+    #[test]
+    fn a_doc_takes_the_language_asked_for_and_keeps_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let multica = fake_multica(root);
+        write_json(
+            root,
+            "issues.json",
+            &json!({"issues": [issue(1, Some("p-app"), "in_progress", 5)], "has_more": false}),
+        );
+        write_json(root, "timeline-issue-1.json", &commented("Under way."));
+        let written = |target: &Target, language| {
+            write(&multica, app(&multica), target, language, &TimeZone::UTC).unwrap()
+        };
+        let doc = Target::Existing(DocId::from("doc-1"));
         let korean = Some(Language::Korean);
+
+        written(&Target::New, None);
+        keep_doc(root, 1);
         assert_eq!(
-            write(&multica, app(&multica), &doc, korean, &zone).unwrap(),
+            written(&doc, korean),
             Written::Updated(DocId::from("doc-1"))
         );
         let content = fs::read_to_string(root.join("doc.md")).unwrap();
@@ -1185,22 +1215,20 @@ mod tests {
                 && content.contains("| 이슈 | 상태 | 담당 | 마지막 기록 | 최근 댓글 |\n"),
             "{content}"
         );
-        keep_doc(root, 5);
+        keep_doc(root, 2);
         assert_eq!(
-            write(&multica, app(&multica), &doc, None, &zone).unwrap(),
+            written(&doc, None),
             Written::Unchanged(DocId::from("doc-1")),
             "a doc does not stay in the language it was written in"
         );
 
-        write_json(
-            root,
-            "doc.json",
-            &json!({"id": "doc-1", "title": "Work in flight", "revision": 6, "content": "# Work in flight\n\nA person's note\n"}),
+        fs::write(root.join("doc.md"), content.replace(" language=ko", "")).unwrap();
+        keep_doc(root, 3);
+        assert_eq!(
+            written(&doc, korean),
+            Written::Updated(DocId::from("doc-1")),
+            "a doc whose marker names no language does not record the one asked for"
         );
-        assert!(matches!(
-            write(&multica, app(&multica), &doc, None, &zone),
-            Err(DocError::NotWritten(id)) if id == DocId::from("doc-1")
-        ));
     }
 
     #[test]
