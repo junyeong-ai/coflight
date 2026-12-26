@@ -314,13 +314,14 @@ fn unreadable(flag: &'static str, reason: String) -> Refusal {
 /// unmanaged, so the project's own sandbox settings apply too; [`sandbox_settings_at_base`] holds
 /// them to the base commit's. The file tools write only in the start folder and the workdir, and
 /// not where git runs commands from or in the agent CLI settings, which a next session may run
-/// outside the sandbox. Commands may reach services on localhost, such as the daemon `multica`
-/// asks or a test database, and on macOS the system's certificate trust service, without which a
-/// Go program such as the `multica` CLI cannot verify an HTTPS server; the network is open to
-/// commands anyway, so that service reaches nothing they could not. A machine where the sandbox
-/// cannot start runs no session. The macOS user temporary folder (`/var/folders/…/T/`), where
-/// `mktemp` without a path writes, stays closed: the daemon owner's other programs keep files, locks
-/// and sockets there. With a checkout, the new comments hook answers the session's events.
+/// outside the sandbox. Commands may reach every host, which auto mode would otherwise block until
+/// the agent names it with the command; services on localhost, such as the daemon `multica` asks or
+/// a test database; and on macOS the system's certificate trust service, without which a Go program
+/// such as the `multica` CLI cannot verify an HTTPS server, and which reaches nothing the open
+/// network does not. A machine where the sandbox cannot start runs no session. The macOS user
+/// temporary folder (`/var/folders/…/T/`), where `mktemp` without a path writes, stays closed: the
+/// daemon owner's other programs keep files, locks and sockets there. With a checkout, the new
+/// comments hook answers the session's events.
 fn settings(prepared: &Prepared, incoming: Incoming) -> Result<Value, Refusal> {
     let start = super::utf8(prepared.start())?;
     let agent_cli_settings: Vec<(String, String)> = AGENT_CLI_SETTINGS
@@ -383,7 +384,7 @@ fn settings(prepared: &Prepared, incoming: Incoming) -> Result<Value, Refusal> {
             "allowUnsandboxedCommands": true,
             "enableWeakerNetworkIsolation": true,
             "filesystem": {"allowWrite": allow_write, "denyWrite": deny_write},
-            "network": {"allowLocalBinding": true},
+            "network": {"allowedDomains": ["*"], "allowLocalBinding": true},
             "credentials": {
                 "files": hidden().map(|path| json!({"path": path, "mode": "deny"})).collect::<Vec<_>>(),
                 "envVars": hidden::VARIABLES.iter().map(|name| json!({"name": name, "mode": "deny"})).collect::<Vec<_>>(),
@@ -720,6 +721,10 @@ esac
         let settings: Value =
             serde_json::from_str(given[5].strip_prefix("--settings=").unwrap()).unwrap();
         assert_eq!(settings["sandbox"]["enableWeakerNetworkIsolation"], true);
+        assert_eq!(
+            settings["sandbox"]["network"]["allowedDomains"],
+            json!(["*"])
+        );
         assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], true);
         assert_eq!(
             settings["sandbox"]["filesystem"]["allowWrite"],
