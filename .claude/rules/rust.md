@@ -49,6 +49,5 @@ paths:
 
 - Test the behaviour a caller sees: a file's parse error, a check's refusal, a command's exit code.
 - A guard's test exercises the rejected input and asserts the rejection.
-- Integration tests go in `tests/`; unit tests sit in a `#[cfg(test)] mod tests` at the end of the file.
 - A test that needs an agent CLI, a network or a Multica server does not run in `mise run check`; the
   change that needs it is verified against the real thing, and `docs/premises.md` keeps what was found.
