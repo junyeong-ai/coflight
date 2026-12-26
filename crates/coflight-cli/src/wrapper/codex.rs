@@ -22,6 +22,7 @@ use toml::Value as Toml;
 
 use super::{AGENT_CLI_SETTINGS, AgentCliSetting, NEW_COMMENTS_HOOK, Prepared, Refusal};
 use crate::hidden;
+use coflight_contract::Language;
 
 /// The agent CLI, found on the daemon's `PATH`. The wrapper's own name differs, so it never finds
 /// itself.
@@ -86,10 +87,11 @@ pub(crate) fn main(args: Vec<OsString>) -> ExitCode {
         Ok(issue) => issue,
         Err(error) => return super::fail(&error),
     };
-    match launch(&multica, issue.as_ref(), args) {
+    let mut language = Language::default();
+    match launch(&multica, issue.as_ref(), args, &mut language) {
         Ok(Launch::Exec(codex)) => super::exec(codex),
         Ok(Launch::Relay { codex, from, to }) => relay(codex, &from, &to),
-        Err(refusal) => super::refuse(&multica, issue.as_ref(), &refusal),
+        Err(refusal) => super::refuse(&multica, issue.as_ref(), &refusal, language),
     }
 }
 
@@ -111,6 +113,7 @@ fn launch(
     multica: &Multica,
     issue: Option<&RunIssue>,
     args: Vec<OsString>,
+    language: &mut Language,
 ) -> Result<Launch, Refusal> {
     let passed = passed(args)?;
     check_version(&version()?)?;
@@ -119,7 +122,7 @@ fn launch(
         .ok_or(Refusal::CodexHome)?;
     let path = super::path_with_coflight()?;
     let workdir = std::env::current_dir().map_err(Refusal::Workdir)?;
-    let prepared = super::prepare(multica, issue.map(|issue| &issue.issue), workdir)?;
+    let prepared = super::prepare(multica, issue.map(|issue| &issue.issue), workdir, language)?;
     let mut codex = Command::new(PROGRAM);
     codex
         .args(&passed)
@@ -282,20 +285,14 @@ fn add_hooks(codex_home: &Path) -> Result<(), Refusal> {
 /// it gets. Commands may reach the network and services on localhost. With a checkout, Codex reads
 /// the `AGENTS.md` files from the workdir down.
 fn overrides(prepared: &Prepared) -> Result<Vec<String>, Refusal> {
-    let start = super::utf8("the start folder", prepared.start())?;
+    let start = super::utf8(prepared.start())?;
     let mut filesystem: BTreeMap<String, &str> = BTreeMap::new();
-    filesystem.insert(
-        super::utf8("the workdir", &prepared.workdir)?.to_owned(),
-        "write",
-    );
+    filesystem.insert(super::utf8(&prepared.workdir)?.to_owned(), "write");
     for writable in prepared.writable() {
         filesystem.insert(writable.path.as_ref().to_owned(), "write");
     }
     for path in prepared.git_commands() {
-        filesystem.insert(
-            super::utf8("the checkout's git directory", &path)?.to_owned(),
-            "read",
-        );
+        filesystem.insert(super::utf8(&path)?.to_owned(), "read");
     }
     for setting in AGENT_CLI_SETTINGS {
         let (AgentCliSetting::File(path) | AgentCliSetting::Directory(path)) = setting;

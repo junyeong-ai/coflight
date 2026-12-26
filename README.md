@@ -93,7 +93,7 @@ From then on, the repository's tooling and its sessions call `coflight` as the w
 | Ask another issue, or leave it a note that changes its work | [Ask another issue](docs/guides/local-sessions.md#ask-another-issue) |
 | Bring the board's comments into a working session to steer it | [Watch and steer](docs/guides/local-sessions.md#watch-and-steer) |
 | Put the roadmap on the board | [Put the roadmap on the board](docs/guides/local-sessions.md#put-the-roadmap-on-the-board) |
-| Declare scopes, a roadmap and branch facts in `coflight.toml` | [Write the repository contract](docs/guides/repository-contract.md) |
+| Declare the board's language, scopes, a roadmap and branch facts in `coflight.toml` | [Write the repository contract](docs/guides/repository-contract.md) |
 | Check the contract and the commands' output before they land | [Validate before it lands](docs/guides/repository-contract.md#validate-before-it-lands) |
 | Run issues with no person present, through the wrappers | [Run Multica issues through the wrappers](docs/guides/multica-runs.md) |
 

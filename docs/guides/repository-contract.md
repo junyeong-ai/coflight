@@ -1,7 +1,8 @@
 # Write the repository contract
 
-A repository declares in `coflight.toml` what Coflight follows: the commands that print its scopes, its
-roadmap items and its branch facts, and an unattended run's setup commands and writable paths.
+A repository declares in `coflight.toml` what Coflight follows: the language of its board, the commands
+that print its scopes, its roadmap items and its branch facts, and an unattended run's setup commands and
+writable paths.
 
 - The format is what `coflight schema coflight-toml.v0.schema.json` prints for the installed version.
 - That schema holds each field's values and defaults, and the environment variables and standard input
@@ -14,6 +15,7 @@ change reaches the base branch, so no branch widens the contract alone.
 
 | Section | Used by | Read at |
 |---|---|---|
+| `language` | Every command that writes on an issue | The head of the base branch, as last fetched |
 | `[scopes]` | `coflight publish` | The base commit. The command itself runs in the working tree |
 | `[roadmap]` | `coflight roadmap` | The head of the base branch |
 | `[branches]` | `coflight branches` | The head of the base branch |
@@ -24,8 +26,9 @@ change reaches the base branch, so no branch widens the contract alone.
 Adopt it one step at a time, as far as you need; the first step alone already shows the work on the board.
 
 - Commit the contract with the repository's tooling, through review, into the base branch.
-- `coflight publish`, `coflight roadmap` and `coflight branches` fail, saying why, when they cannot read
-  the contract.
+- A command that reads the contract fails, saying why, when it cannot read it.
+- Where people read the board in Korean, declare [the language](#declare-the-language) in that first
+  contract, so that nothing is written in English before it.
 
 1. **Link work to issues.** The repository's tooling that starts work, hands it to review and lands it
    calls `coflight work start`, `review`, `wait`, `land` and `drop` at each of those moments
@@ -87,6 +90,25 @@ landing what Coflight would refuse later.
 coflight validate coflight-toml.v0.schema.json < coflight.toml
 scripts/roadmap-items < /dev/null | coflight validate coflight-roadmap-items.v1.schema.json
 ```
+
+## Declare the language
+
+```toml
+language = "ko"
+```
+
+- `"en"`, the default, or `"ko"`: the language of what Coflight writes on the issues of the repository's
+  work, such as its comments and the headings of a brief. Coflight translates nothing the repository or its
+  sessions write, so have them write in the same language.
+- It holds for the work on every branch once the commit that declares it is on the base branch and fetched.
+  What is on an issue already stays as it is, except what Coflight keeps up to date: `coflight roadmap`
+  rewrites the descriptions of the items whose work has not started, and a scope notice changes with its
+  next edit.
+- A work in flight doc may gather several repositories, so it has [a language of its
+  own](work-in-flight.md#as-a-multica-doc).
+- What a command prints in the terminal is in English, except the work in flight shown with `--language`.
+- A run a wrapper refuses before it has a checkout, such as one of a project with several repositories, is
+  refused in English, since no contract could be read.
 
 ## Declare scopes
 
@@ -171,16 +193,16 @@ timeout = "1m"
 
 ```json
 {"version": 1, "ordered": true, "items": [
-  {"state": "planned", "key": "sign-in", "title": "로그인: 이메일로 받은 링크로 로그인할 수 있다",
-   "area": "계정", "decisions": ["제품 담당자가 링크의 유효 시간을 10분과 1시간 가운데 고릅니다."],
-   "awaits": ["메일 팀이 새 발송 도메인을 엽니다."], "source": "https://example.com/acme/app/blob/main/ROADMAP.md#sign-in",
-   "brief": {"background": ["지금은 비밀번호로만 로그인해서, 비밀번호를 잊으면 재설정부터 해야 한다."],
-             "goal": ["로그인 화면에서 이메일을 넣으면 받은 링크로 바로 로그인한다."],
-             "non_goals": ["비밀번호 로그인은 그대로 둔다."],
-             "impact": ["앱 사용자", "인증 API"],
-             "acceptance_criteria": ["이메일로 받은 링크로 로그인된다.", "한 번 쓴 링크로는 다시 로그인되지 않는다."]},
+  {"state": "planned", "key": "sign-in", "title": "Accounts: people can sign in with a link sent by email",
+   "area": "Accounts", "decisions": ["The product owner picks 10 minutes or 1 hour for how long a link lasts."],
+   "awaits": ["The mail team opens the new sending domain."], "source": "https://example.com/acme/app/blob/main/ROADMAP.md#sign-in",
+   "brief": {"background": ["Only a password signs people in, so whoever forgets it must reset it first."],
+             "goal": ["Entering an email address on the sign-in screen sends a link that signs the person in."],
+             "non_goals": ["Signing in with a password stays as it is."],
+             "impact": ["App users", "The authentication API"],
+             "acceptance_criteria": ["A link sent by email signs in.", "A link used once does not sign in again."]},
    "scopes": ["api:auth"], "refs": ["plan-auth"]},
-  {"state": "done", "key": "export", "reason": "[#42](https://example.com/acme/app/pull/42)로 반영했습니다."}
+  {"state": "done", "key": "export", "reason": "Landed with [#42](https://example.com/acme/app/pull/42)."}
 ]}
 ```
 
@@ -217,7 +239,7 @@ timeout = "1m"
 ```json
 {"version": 1, "branches": [
   {"state": "review", "branch": "feature/reset", "round": 2, "pull_request": "https://example.com/acme/app/pull/12"},
-  {"state": "waiting", "branch": "feature/export", "message": "결정 기록의 수락을 기다린다"},
+  {"state": "waiting", "branch": "feature/export", "message": "the decision record to be accepted"},
   {"state": "unknown", "branch": "feature/spike"}
 ]}
 ```

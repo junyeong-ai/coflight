@@ -6,20 +6,28 @@ use std::fmt::Write as _;
 
 use coflight_contract::{Brief, BriefField};
 
-/// `brief` as the Markdown of an issue's description. Each entry is drawn as written: escaping `~`
+use crate::board_text::Text;
+
+/// `brief` as the Markdown of an issue's description, its headings in the words of `text`. Each entry is drawn as written: escaping `~`
 /// would need code spans told apart and change the text where it misjudged, and linking issue keys
 /// would link text shaped like one, such as `UTF-8` or `SHA-256`.
-pub(crate) fn markdown(brief: &Brief) -> String {
+pub(crate) fn markdown(brief: &Brief, text: &Text) -> String {
     let mut sections = Vec::new();
     for field in BriefField::ALL {
         let entries = brief.entries(field);
         if entries.is_empty() {
             continue;
         }
-        sections.push(if field == BriefField::AcceptanceCriteria {
-            drawn(field.heading(), entries, |number| format!("{number}."))
-        } else {
-            section(field.heading(), entries)
+        sections.push(match field {
+            BriefField::Background => section(&text.heading_background(), entries),
+            BriefField::Goal => section(&text.heading_goal(), entries),
+            BriefField::NonGoals => section(&text.heading_non_goals(), entries),
+            BriefField::Impact => section(&text.heading_impact(), entries),
+            BriefField::AcceptanceCriteria => {
+                drawn(&text.heading_acceptance_criteria(), entries, |number| {
+                    format!("{number}.")
+                })
+            }
         });
     }
     sections.join("\n\n")
@@ -41,6 +49,8 @@ fn drawn(heading: &str, entries: &[String], bullet: impl Fn(usize) -> String) ->
 
 #[cfg(test)]
 mod tests {
+    use coflight_contract::Language;
+
     use super::*;
 
     fn lines(entries: &[&str]) -> Vec<String> {
@@ -49,6 +59,7 @@ mod tests {
 
     #[test]
     fn each_field_reads_under_its_heading_with_numbered_criteria_and_no_empty_non_goals() {
+        let text = Text::of(Language::English);
         let mut brief = Brief {
             background: lines(&["Only passwords sign people in."]),
             goal: lines(&["A link by email signs people in.", " It works on phones. "]),
@@ -57,7 +68,7 @@ mod tests {
             acceptance_criteria: lines(&["A link signs in.", "A used link does not."]),
         };
         assert_eq!(
-            markdown(&brief),
+            markdown(&brief, text),
             "### Background\n- Only passwords sign people in.\n\n\
              ### Goal\n- A link by email signs people in.\n- It works on phones.\n\n\
              ### Impact\n- App users\n\n\
@@ -65,9 +76,9 @@ mod tests {
         );
         brief.non_goals = lines(&["Passwords stay."]);
         assert!(
-            markdown(&brief).contains("\n\n### Non-goals\n- Passwords stay.\n\n### Impact\n"),
+            markdown(&brief, text).contains("\n\n### Non-goals\n- Passwords stay.\n\n### Impact\n"),
             "{}",
-            markdown(&brief)
+            markdown(&brief, text)
         );
     }
 }

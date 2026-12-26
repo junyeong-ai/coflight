@@ -33,6 +33,21 @@
       ],
       "type": "object"
     },
+    "Language": {
+      "description": "A language Coflight writes in.",
+      "oneOf": [
+        {
+          "const": "en",
+          "description": "English.",
+          "type": "string"
+        },
+        {
+          "const": "ko",
+          "description": "Korean.",
+          "type": "string"
+        }
+      ]
+    },
     "RoadmapCommand": {
       "additionalProperties": false,
       "description": "The command that prints the repository's roadmap items. `coflight roadmap` runs it at the\ncheckout's root after fetching the base branch, and reads this command\nfrom the contract the base branch holds at that commit, which it names in\n`COFLIGHT_BASE_BRANCH_HEAD` beside the base branch's name in `COFLIGHT_BASE_BRANCH`: the command\nreads the roadmap there too. Its standard input lists the keys of the items whose issues are\nunfinished, one to a line. It prints `coflight-roadmap-items.v1`: every item the roadmap plans,\nand for each key it was given that the roadmap no longer plans, whether that item was done,\ndropped or is unknown. When it fails, prints what does not fit, or leaves a key it was given\nunanswered, nothing is written.",
@@ -164,6 +179,10 @@
         }
       ],
       "description": "Prints where the work on each branch stands, as the repository reads it from git, which\n`coflight branches` brings each branch's issue to. Without it, the work verbs move the issues\nas the repository's tooling calls them."
+    },
+    "language": {
+      "$ref": "#/$defs/Language",
+      "description": "The language Coflight writes in on the issues of the repository's work: its comments, and the\nheadings and notes of the descriptions it draws. What the repository and its sessions give\nis shown as given. It is read from the contract the base branch holds as last fetched, so a\nchange of it holds for the work on every branch at once."
     },
     "roadmap": {
       "anyOf": [

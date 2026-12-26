@@ -12,19 +12,21 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use coflight_contract::{
-    PublishReport, PublishedScopes, RepoContract, ScopePrefix, ScopesCommand, Skip,
+    Language, PublishReport, PublishedScopes, RepoContract, ScopePrefix, ScopesCommand, Skip,
     WorktreeOutcome, WorktreeReport,
 };
 use coflight_multica::{
-    Issue, IssueKey, IssueScope, Multica, MulticaError, ProjectId, Repository, RepositoryIdentity,
+    Issue, IssueKey, IssueScope, Multica, MulticaError, ProjectId, RepositoryIdentity,
     StatusCatalog,
 };
 use coflight_process::{Captured, output_within};
 use jiff::Timestamp;
 
 use crate::agent_cli::{RanIn, Sessions};
-use crate::base_branch::{self, BaseBranch, BaseBranchError};
+use crate::base_branch::{BaseBranch, BaseBranchError};
+use crate::base_branch_head::{BaseBranchHead, BaseBranchHeadError};
 use crate::base_commit::{Base, BaseError};
+use crate::board_text::Voice;
 use crate::git::{Git, GitError};
 use crate::in_zone::InZone;
 use crate::issue_branch::{self, BranchError, OnBranch};
@@ -193,6 +195,8 @@ pub(crate) enum PublishError {
     Branch(#[from] BranchError),
     #[error(transparent)]
     BaseBranch(#[from] BaseBranchError),
+    #[error(transparent)]
+    BaseBranchHead(#[from] BaseBranchHeadError),
     #[error(transparent)]
     Base(#[from] BaseError),
     #[error("cannot hold this worktree to publish: {0}")]
@@ -376,14 +380,16 @@ pub(crate) fn publish_all(
 /// it runs, which what it writes says.
 pub(crate) struct Reads<'a> {
     multica: &'a Multica,
+    /// A checkout of the clone, whose worktrees share what was fetched of the remote.
+    git: &'a Git,
     ran_in: RanIn,
     repository: RepositoryIdentity,
     catalog: StatusCatalog,
     /// The unfinished issues that record the repository: a branch one of them records is found
     /// without asking Multica for it, and each is compared with the issue published.
     recording: Vec<Issue>,
-    /// The repositories each project lists, as first read.
-    repositories: HashMap<ProjectId, Vec<Repository>>,
+    /// The base branch of the work of each project's issues, and of those in none, as first told.
+    base_branches: HashMap<Option<ProjectId>, BaseBranch>,
     /// The unfinished issues of each project, as first listed.
     project_issues: HashMap<ProjectId, Vec<Issue>>,
 }
@@ -391,7 +397,7 @@ pub(crate) struct Reads<'a> {
 impl<'a> Reads<'a> {
     pub(crate) fn new(
         multica: &'a Multica,
-        git: &Git,
+        git: &'a Git,
         ran_in: RanIn,
     ) -> Result<Self, PublishError> {
         let repository = git.repository()?;
@@ -399,11 +405,12 @@ impl<'a> Reads<'a> {
         let recording = issue_branch::recording(multica, &repository, &catalog.unfinished())?;
         Ok(Self {
             multica,
+            git,
             ran_in,
             repository,
             catalog,
             recording,
-            repositories: HashMap::new(),
+            base_branches: HashMap::new(),
             project_issues: HashMap::new(),
         })
     }
@@ -463,18 +470,33 @@ impl<'a> Reads<'a> {
         )
     }
 
-    /// The base branch of `issue`'s work in the worktree `git`.
-    fn base_branch(&mut self, git: &Git, issue: &Issue) -> Result<BaseBranch, BaseBranchError> {
-        let Some(project) = &issue.project else {
-            return BaseBranch::of(git, &[]);
-        };
-        let repositories = match self.repositories.entry(project.clone()) {
-            Entry::Occupied(read) => read.into_mut(),
-            Entry::Vacant(unread) => {
-                unread.insert(base_branch::repositories_of(self.multica, project)?)
-            }
-        };
-        BaseBranch::of(git, repositories)
+    /// The language Coflight writes in on the issues of `project`, or on those in none: the one the
+    /// contract on their base branch declares.
+    pub(crate) fn language(
+        &mut self,
+        project: Option<&ProjectId>,
+    ) -> Result<Language, PublishError> {
+        let base_branch = self.base_branch(project)?;
+        Ok(BaseBranchHead::read(self.git, &base_branch)?.language())
+    }
+
+    /// How what the command writes about `issue`'s work reads.
+    pub(crate) fn voice(&mut self, issue: &Issue) -> Result<Voice, PublishError> {
+        let language = self.language(issue.project.as_ref())?;
+        Ok(Voice::new(language, self.ran_in.clone()))
+    }
+
+    /// The base branch of the work of an issue in `project`, or in none.
+    pub(crate) fn base_branch(
+        &mut self,
+        project: Option<&ProjectId>,
+    ) -> Result<BaseBranch, BaseBranchError> {
+        Ok(match self.base_branches.entry(project.cloned()) {
+            Entry::Occupied(told) => told.get().clone(),
+            Entry::Vacant(untold) => untold
+                .insert(BaseBranch::of_project(self.multica, self.git, project)?)
+                .clone(),
+        })
     }
 }
 
@@ -559,7 +581,7 @@ fn plan(
     if !reads.catalog.unfinished().contains(&issue.status) {
         return Ok(Outcome::Nothing(Nothing::Finished { key }));
     }
-    let base = Base::read(git, reads.base_branch(git, issue)?)?;
+    let base = Base::read(git, reads.base_branch(issue.project.as_ref())?)?;
     let command = base
         .contract
         .as_ref()
@@ -582,7 +604,7 @@ fn work(
         return Ok(Outcome::Nothing(Nothing::Detached));
     };
     let issue = match asked {
-        Some(key) => asked_issue(git, reads, key, &branch)?,
+        Some(key) => asked_issue(reads, key, &branch)?,
         None => match on_branch(reads, branch.clone())? {
             Ok(issue) => issue,
             Err(nothing) => return Ok(Outcome::Nothing(nothing)),
@@ -592,7 +614,7 @@ fn work(
     if !reads.catalog.unfinished().contains(&issue.status) {
         return Ok(Outcome::Nothing(Nothing::Finished { key }));
     }
-    let base_branch = reads.base_branch(git, &issue)?;
+    let base_branch = reads.base_branch(issue.project.as_ref())?;
     if branch == base_branch.name() {
         return Ok(Outcome::Nothing(Nothing::BaseBranch { branch }));
     }
@@ -642,6 +664,7 @@ fn write(
     earlier: Option<&Snapshot>,
 ) -> Result<(Written, Notices), PublishError> {
     let others = reads.beside(issue)?;
+    let voice = reads.voice(issue)?;
     let mut stored = earlier.cloned();
     let mut forgotten = Notices::default();
     let intended = scope_notice::intend(issue, &mut snapshot, &others);
@@ -652,8 +675,7 @@ fn write(
             .set_metadata(&issue.id, snapshot::KEY, &json)?;
         stored = Some(snapshot.clone());
     }
-    let mut notices =
-        scope_notice::compare(reads.multica, issue, &mut snapshot, &others, &reads.ran_in);
+    let mut notices = scope_notice::compare(reads.multica, issue, &mut snapshot, &others, &voice);
     let json = scope_notice::fitted(&mut snapshot, &mut notices)?;
     notices.done.splice(0..0, forgotten.done);
     if let Some(stored) = stored
@@ -683,13 +705,14 @@ pub(crate) fn clear(reads: &mut Reads<'_>, issue: &Issue) -> Result<Outcome, Pub
         .as_ref()
         .map_or_default(|kept| (kept.told.clone(), kept.telling.clone()));
     let others = reads.beside(issue)?;
+    let voice = reads.voice(issue)?;
     let notices = scope_notice::withdraw_all(
         reads.multica,
         issue,
         &mut told,
         &mut telling,
         &others,
-        &reads.ran_in,
+        &voice,
     );
     if !notices.failed.is_empty() {
         if let Some(kept) = &mut kept {
@@ -826,12 +849,7 @@ const LOCK_POLL: Duration = Duration::from_millis(50);
 
 /// The issue `key` names, which records `branch` in the repository, or no branch yet and may record
 /// `branch`, which a publish that writes records for it. The checkout stays where it is.
-fn asked_issue(
-    git: &Git,
-    reads: &mut Reads<'_>,
-    key: &str,
-    branch: &str,
-) -> Result<Issue, PublishError> {
+fn asked_issue(reads: &mut Reads<'_>, key: &str, branch: &str) -> Result<Issue, PublishError> {
     let issue = reads.multica.issue(key)?;
     issue_branch::in_repository(&issue, &reads.repository)?;
     match issue_branch::recorded(&issue)? {
@@ -845,7 +863,7 @@ fn asked_issue(
             branch: branch.to_owned(),
         }),
         None => {
-            let base_branch = reads.base_branch(git, &issue)?;
+            let base_branch = reads.base_branch(issue.project.as_ref())?;
             issue_branch::claim(
                 reads.multica,
                 &reads.catalog,

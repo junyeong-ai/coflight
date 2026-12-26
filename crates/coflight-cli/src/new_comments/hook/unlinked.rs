@@ -158,8 +158,6 @@ impl Judged {
 mod tests {
     use std::fs;
 
-    use coflight_contract::RepoContract;
-
     use super::super::tests::{answered_by, context_of};
     use super::super::{Run, TIME_TO_READ};
     use crate::work::tests::{BRANCH, Board, git, now};
@@ -279,16 +277,7 @@ mod tests {
     #[test]
     fn nothing_is_told_where_the_contract_at_the_base_commit_says_tooling_links_every_branch() {
         let board = Board::new();
-        git(&board.work, &["switch", "--quiet", "main"]);
-        fs::write(
-            board.work.join(RepoContract::FILE),
-            "version = 0\nbranch_linking = \"tooling\"\n",
-        )
-        .unwrap();
-        git(&board.work, &["add", "--all"]);
-        commit(&board);
-        git(&board.work, &["push", "--quiet", "origin", "main"]);
-        git(&board.work, &["switch", "--quiet", BRANCH]);
+        board.declares("version = 0\nbranch_linking = \"tooling\"\n");
         git(&board.work, &["rebase", "--quiet", "main"]);
         commit(&board);
         said_nothing(&board, "the repository's tooling links the branch");

@@ -5,8 +5,11 @@ comments, contracts, commit messages and pull request bodies. Two kinds of text 
 
 | The text | Language |
 |---|---|
-| What Coflight posts on an issue or writes in a Multica doc, for the people following the board | Korean, 합니다체 |
+| `crates/coflight-cli/src/board_text/ko.ftl`: what Coflight writes on Multica where a repository declares Korean, or a doc is asked for in it | Korean, 합니다체 |
 | A person's words, and the questions and answer labels they were shown, quoted in a decision record | as they were said |
+
+What Coflight writes on Multica is in `en.ftl` and `ko.ftl` there and nowhere else in the code. The two say
+the same: a change of one changes the other.
 
 Korean terms stay Korean inside an English document where they are values: the glossary's Korean
 column, a quoted string.

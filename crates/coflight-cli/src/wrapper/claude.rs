@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::{AGENT_CLI_SETTINGS, AgentCliSetting, NEW_COMMENTS_HOOK, Prepared, Refusal};
 use crate::git::Git;
 use crate::hidden;
-use coflight_contract::CommitSha;
+use coflight_contract::{CommitSha, Language};
 
 /// The agent CLI, found on the daemon's `PATH`. The wrapper's own name differs, so it never finds
 /// itself.
@@ -77,9 +77,10 @@ pub(crate) fn main(args: Vec<OsString>) -> ExitCode {
         Ok(issue) => issue,
         Err(error) => return super::fail(&error),
     };
-    match launch(&multica, issue.as_ref(), args) {
+    let mut language = Language::default();
+    match launch(&multica, issue.as_ref(), args, &mut language) {
         Ok(claude) => super::exec(claude),
-        Err(refusal) => super::refuse(&multica, issue.as_ref(), &refusal),
+        Err(refusal) => super::refuse(&multica, issue.as_ref(), &refusal, language),
     }
 }
 
@@ -88,12 +89,13 @@ fn launch(
     multica: &Multica,
     issue: Option<&RunIssue>,
     args: Vec<OsString>,
+    language: &mut Language,
 ) -> Result<Command, Refusal> {
     let arguments = Arguments::parse(args)?;
     let incoming = Incoming::read(&arguments)?;
     let path = super::path_with_coflight()?;
     let workdir = std::env::current_dir().map_err(Refusal::Workdir)?;
-    let prepared = super::prepare(multica, issue.map(|issue| &issue.issue), workdir)?;
+    let prepared = super::prepare(multica, issue.map(|issue| &issue.issue), workdir, language)?;
     if let Some(checkout) = &prepared.checkout {
         sandbox_settings_at_base(&Git::discover(&checkout.root)?, &checkout.base.commit)?;
     }
@@ -320,7 +322,7 @@ fn unreadable(flag: &'static str, reason: String) -> Refusal {
 /// `mktemp` without a path writes, stays closed: the daemon owner's other programs keep files, locks
 /// and sockets there. With a checkout, the new comments hook answers the session's events.
 fn settings(prepared: &Prepared, incoming: Incoming) -> Result<Value, Refusal> {
-    let start = super::utf8("the start folder", prepared.start())?;
+    let start = super::utf8(prepared.start())?;
     let agent_cli_settings: Vec<(String, String)> = AGENT_CLI_SETTINGS
         .iter()
         .map(|setting| match setting {
@@ -337,7 +339,7 @@ fn settings(prepared: &Prepared, incoming: Incoming) -> Result<Value, Refusal> {
         .git_commands()
         .iter()
         .map(|path| {
-            let text = super::utf8("the checkout's git directory", path)?.to_owned();
+            let text = super::utf8(path)?.to_owned();
             let rule = if path.is_dir() {
                 format!("Edit(/{text}/**)")
             } else {
@@ -452,6 +454,7 @@ mod tests {
     use std::process::Command as Process;
 
     use super::*;
+    use crate::board_text::Text;
 
     /// What the daemon passes for an agent with a model, a resumed session and its skill policy.
     fn daemon_args(settings: &str) -> Vec<OsString> {
@@ -669,7 +672,13 @@ esac
         .unwrap();
 
         let issue = multica.issue("APP-12").unwrap().id;
-        let prepared = super::super::prepare(&multica, Some(&issue), workdir.clone()).unwrap();
+        let prepared = super::super::prepare(
+            &multica,
+            Some(&issue),
+            workdir.clone(),
+            &mut Language::default(),
+        )
+        .unwrap();
         let checkout = workdir.join("app");
         assert_eq!(prepared.start(), checkout.canonicalize().unwrap());
         assert!(
@@ -785,7 +794,13 @@ esac
         fs::create_dir(&workdir).unwrap();
         let id = multica.issue("APP-12").unwrap().id;
 
-        let prepared = super::super::prepare(&multica, Some(&id), workdir.clone()).unwrap();
+        let prepared = super::super::prepare(
+            &multica,
+            Some(&id),
+            workdir.clone(),
+            &mut Language::default(),
+        )
+        .unwrap();
         assert_eq!(
             git(prepared.start(), &["branch", "--show-current"]),
             "sign-in\n"
@@ -796,7 +811,8 @@ esac
         fs::write(elsewhere.join("later.txt"), "y").unwrap();
         commit_all(&elsewhere, "later");
         git(&elsewhere, &["push", "--quiet", "origin", "sign-in"]);
-        let again = super::super::prepare(&multica, Some(&id), workdir).unwrap();
+        let again =
+            super::super::prepare(&multica, Some(&id), workdir, &mut Language::default()).unwrap();
         assert!(
             again.start().join("later.txt").exists() && again.start().join("left.txt").exists(),
             "the next run did not catch up with what was pushed, carrying what was left"
@@ -808,27 +824,29 @@ esac
         git(&elsewhere, &["push", "--quiet", "origin", "sign-in"]);
         let workdir = again.workdir.clone();
         assert!(matches!(
-            super::super::prepare(&multica, Some(&id), workdir),
+            super::super::prepare(&multica, Some(&id), workdir, &mut Language::default()),
             Err(Refusal::Branch(crate::issue_branch::BranchError::Diverged { branch })) if branch == "sign-in"
         ));
     }
 
     #[test]
-    fn a_failing_setup_command_refuses_the_run() {
+    fn a_failing_setup_command_refuses_the_run_in_the_repository_s_language() {
         let root = tempfile::tempdir().unwrap();
         let multica = daemon(
             root.path(),
-            "version = 0\n[[setup]]\nrun = \"echo boom; exit 3\"\n",
+            "version = 0\nlanguage = \"ko\"\n[[setup]]\nrun = \"echo boom; exit 3\"\n",
         );
         let workdir = root.path().join("workdir");
         fs::create_dir(&workdir).unwrap();
         let issue = multica.issue("APP-12").unwrap().id;
-        let refusal = super::super::prepare(&multica, Some(&issue), workdir.clone()).unwrap_err();
+        let mut language = Language::default();
+        let refusal = super::super::prepare(&multica, Some(&issue), workdir.clone(), &mut language)
+            .unwrap_err();
+        let told = refusal.told(Text::of(language));
         assert!(
-            refusal
-                .to_string()
-                .starts_with("준비 명령이 실패해(종료 코드 3) 실행을 시작하지 않았습니다."),
-            "{refusal}"
+            told.starts_with("준비 명령이 실패해(종료 코드 3) 실행을 시작하지 않았습니다. ")
+                && told.ends_with("\n\n```\necho boom; exit 3\n```"),
+            "{told}"
         );
         assert_eq!(
             fs::read_to_string(workdir.join("coflight-setup.log")).unwrap(),

@@ -20,7 +20,7 @@ use coflight_multica::{
 };
 use jiff::Timestamp;
 
-use crate::agent_cli::RanIn;
+use crate::board_text::{Text, Voice};
 use crate::in_zone::{self, InZone};
 use crate::issue_comment;
 use crate::marker;
@@ -83,10 +83,10 @@ impl Named {
     }
 
     /// How a person reads it in a notice's table: its time, and that it is planned when it is.
-    fn cell(self) -> String {
+    fn cell(self, text: &Text) -> String {
         match self.how {
             Naming::Changed => time(self.at),
-            Naming::Planned => format!("{} (예정)", time(self.at)),
+            Naming::Planned => text.notice_planned(time(self.at)),
         }
     }
 }
@@ -429,11 +429,10 @@ impl<'a> Writing<'a> {
 
 /// Compares the scopes `issue` names, by `snapshot`, which this publish writes for it, and by its
 /// planned scopes, with those `others` name, the unfinished issues `issue` is compared with, and
-/// tells each of them on its issue what they share, saying it ran where `ran_in` says, recording
-/// in `snapshot` the notice of each pair, live or withdrawn: a notice when there is none, a reply
-/// in its thread when they share scopes it did not tell, the notice withdrawn when they share
-/// none and brought back when they share scopes again ([`settle`]). Sharing fewer scopes is not
-/// told, and nor is a scope one of them planned that it now changed. An issue whose snapshot or
+/// tells each of them on its issue what they share, in `voice`, recording in `snapshot` the notice
+/// of each pair, live or withdrawn: a notice when there is none, a reply in its thread when they
+/// share scopes it did not tell, the notice withdrawn when they share none and brought back when
+/// they share scopes again ([`settle`]). Sharing fewer scopes is not told, and nor is a scope one of them planned that it now changed. An issue whose snapshot or
 /// planned scopes cannot be read is left alone, since what it names is not known. A notice on an
 /// issue no longer among `others` is forgotten unedited: that issue finished, was deleted or is no
 /// longer compared, and an edit would bring it back to its people for nothing. Its own notice on
@@ -445,7 +444,7 @@ pub(crate) fn compare(
     issue: &Issue,
     snapshot: &mut Snapshot,
     others: &[Issue],
-    ran_in: &RanIn,
+    voice: &Voice,
 ) -> Notices {
     let mut notices = Notices::default();
     let writing = Writing::new(multica);
@@ -476,7 +475,7 @@ pub(crate) fn compare(
         if !due {
             continue;
         }
-        match settle(multica, &writing, issue, other, &recorded, &shared, ran_in) {
+        match settle(multica, &writing, issue, other, &recorded, &shared, voice) {
             Ok((record, act)) => {
                 record.kept(snapshot, id);
                 snapshot.telling.remove(id);
@@ -487,7 +486,7 @@ pub(crate) fn compare(
             Err(error) => notices.failed.push((other.key.clone(), error)),
         }
     }
-    end_uncompared(multica, issue, snapshot, others, ran_in, &mut notices);
+    end_uncompared(multica, issue, snapshot, others, voice, &mut notices);
     notices
 }
 
@@ -499,7 +498,7 @@ fn end_uncompared(
     issue: &Issue,
     snapshot: &mut Snapshot,
     others: &[Issue],
-    ran_in: &RanIn,
+    voice: &Voice,
     notices: &mut Notices,
 ) {
     let gone = uncompared(
@@ -528,7 +527,7 @@ fn end_uncompared(
             multica.comment_once(
                 &issue.id,
                 Some(&theirs.id),
-                &ended(&key, ran_in),
+                &ended(&key, voice),
                 &ended_key(theirs),
             )?;
             multica.resolve_comment(&theirs.id)
@@ -579,14 +578,14 @@ fn uncompared<const N: usize>(
 /// `told` does not record is withdrawn too. Those `told` and `telling` name on other issues are
 /// forgotten unedited, as [`compare`] forgets them. An issue whose notices could not be withdrawn
 /// stays in `told`, or else in `telling`, for the next clear or publish to try again. The
-/// withdrawals say they ran where `ran_in` says.
+/// withdrawals are written in `voice`.
 pub(crate) fn withdraw_all(
     multica: &Multica,
     issue: &Issue,
     told: &mut BTreeMap<String, Notice>,
     telling: &mut BTreeMap<String, String>,
     others: &[Issue],
-    ran_in: &RanIn,
+    voice: &Voice,
 ) -> Notices {
     let mut notices = Notices::default();
     let writing = Writing::new(multica);
@@ -594,7 +593,7 @@ pub(crate) fn withdraw_all(
         let id = other.id.as_ref();
         let recorded = told.get(id).cloned().map_or(Record::Nothing, Record::Live);
         let named = recorded != Record::Nothing || telling.contains_key(id);
-        match settle(multica, &writing, issue, other, &recorded, &[], ran_in) {
+        match settle(multica, &writing, issue, other, &recorded, &[], voice) {
             Ok((_, act)) => {
                 told.remove(id);
                 telling.remove(id);
@@ -672,7 +671,7 @@ pub(crate) fn shared(
 ///   write it, and so cannot edit it, posts a new one, which is the pair's notice from then on,
 ///   unless an earlier publish posted one it could not record, which is found and recorded.
 ///
-/// What it posts says it ran where `ran_in` says.
+/// What it posts is written in `voice`.
 fn settle(
     multica: &Multica,
     writing: &Writing<'_>,
@@ -680,7 +679,7 @@ fn settle(
     other: &Issue,
     recorded: &Record,
     shared: &[SharedScope],
-    ran_in: &RanIn,
+    voice: &Voice,
 ) -> Result<(Record, Option<Act>), NoticeError> {
     let timeline = multica.timeline(&other.id)?;
     let record = |comment: &CommentId, scopes: BTreeSet<Scope>| Notice {
@@ -700,7 +699,7 @@ fn settle(
     if shared.is_empty() {
         let unfolded = unfolded_notices(&timeline, &issue.id);
         for comment in &unfolded {
-            withdraw(multica, writing, issue, other, comment, ran_in)?;
+            withdraw(multica, writing, issue, other, comment, voice)?;
         }
         return Ok(
             match (notice.or(unfolded.first().copied()), unfolded.is_empty()) {
@@ -714,7 +713,7 @@ fn settle(
         );
     }
     let Some(notice) = notice else {
-        let posted = multica.comment(&other.id, None, &told_of(issue, shared, ran_in))?;
+        let posted = multica.comment(&other.id, None, &told_of(issue, shared, voice))?;
         return Ok((Record::Live(record(&posted.id, all)), Some(Act::Told)));
     };
     let new: Vec<SharedScope> = shared
@@ -738,7 +737,7 @@ fn settle(
         multica.comment_once(
             &other.id,
             Some(&notice.id),
-            &grown(issue, &new, ran_in),
+            &grown(issue, &new, voice),
             &reply_key(&notice.id, &scopes),
         )?;
         let told = told.union(&scopes).cloned().collect();
@@ -754,7 +753,7 @@ fn settle(
         return Ok((Record::Live(record(&found.id, all)), Some(Act::Found)));
     }
     if !writing.can_edit(notice)? {
-        let posted = multica.comment(&other.id, None, &told_of(issue, shared, ran_in))?;
+        let posted = multica.comment(&other.id, None, &told_of(issue, shared, voice))?;
         return Ok((Record::Live(record(&posted.id, all)), Some(Act::Told)));
     }
     // A reply in a resolved thread reopens it and moves the notice's revision on, so the edit,
@@ -762,7 +761,7 @@ fn settle(
     let revision = notice
         .revision
         .expect("a notice this publish can edit has its revision");
-    multica.update_comment(&notice.id, revision, &told_of(issue, shared, ran_in))?;
+    multica.update_comment(&notice.id, revision, &told_of(issue, shared, voice))?;
     if notice.resolved {
         multica.unresolve_comment(&notice.id)?;
     }
@@ -770,7 +769,7 @@ fn settle(
         multica.comment_once(
             &other.id,
             Some(&notice.id),
-            &grown(issue, &new, ran_in),
+            &grown(issue, &new, voice),
             &reply_key(&notice.id, &scopes),
         )?;
     }
@@ -791,19 +790,19 @@ fn withdraw(
     issue: &Issue,
     other: &Issue,
     notice: &Comment,
-    ran_in: &RanIn,
+    voice: &Voice,
 ) -> Result<(), NoticeError> {
     if state(notice) != Some(WITHDRAWN) {
         if writing.can_edit(notice)? {
             let revision = notice
                 .revision
                 .expect("a notice this publish can edit has its revision");
-            multica.update_comment(&notice.id, revision, &withdrawn_notice(issue, ran_in))?;
+            multica.update_comment(&notice.id, revision, &withdrawn_notice(issue, voice))?;
         } else {
             multica.comment_once(
                 &other.id,
                 Some(&notice.id),
-                &withdrawal(issue, ran_in),
+                &withdrawal(issue, voice),
                 &withdrawal_key(notice),
             )?;
         }
@@ -895,15 +894,16 @@ fn withdrawal_key(notice: &Comment) -> String {
 }
 
 /// The reply under `other`'s live notice on this issue, saying it holds no more.
-fn ended(other: &IssueKey, ran_in: &RanIn) -> String {
+fn ended(other: &IssueKey, voice: &Voice) -> String {
     let text = format!(
-        "{}그 이슈는 끝났거나 이 이슈와 더 비교하지 않는 이슈가 되었고, 그쪽의 게시가 이 알림을 거두지 않습니다.\n",
+        "{}{}\n",
         issue_comment::opening(
-            &issue_comment::note(&format!("{other}이 단 범위 알림은 더 성립하지 않습니다.")),
+            &issue_comment::note(&voice.text.notice_ended(other.as_ref())),
             &[]
         ),
+        voice.text.notice_ended_why(),
     );
-    with_fact(text, ran_in)
+    with_fact(text, voice)
 }
 
 /// The idempotency key of the reply that says the notice `notice` holds no more, at the revision it
@@ -920,19 +920,16 @@ fn revision(notice: &Comment) -> String {
 }
 
 /// The notice telling another issue the scopes it shares with `issue`.
-fn told_of(issue: &Issue, shared: &[SharedScope], ran_in: &RanIn) -> String {
-    let this = &issue.key;
+fn told_of(issue: &Issue, shared: &[SharedScope], voice: &Voice) -> String {
     format!(
-        "{}{}\n어느 쪽이 먼저 반영될지는 정하지 않습니다. 아직 알리지 않은 범위를 함께 내게 되면 이 스레드에 답글로 알립니다(줄어든 범위는 알리지 않습니다). 함께 내는 범위가 없어지거나 다시 생기면 이 알림이 그 상태를 보입니다.\n\n{}{}",
+        "{}{}\n{}\n\n{}{}",
         issue_comment::opening(
-            &issue_comment::note(&format!(
-                "{this}의 작업이 이 이슈와 같은 범위 {}개를 냅니다.",
-                shared.len()
-            )),
+            &issue_comment::note(&voice.text.notice_shares(issue.key.as_ref(), shared.len())),
             &[]
         ),
-        table(issue, shared),
-        ran_in
+        table(issue, shared, voice.text),
+        voice.text.notice_shares_how(),
+        voice
             .fact()
             .map_or_else(String::new, |fact| format!("- {fact}\n\n")),
         marker::block(
@@ -940,41 +937,35 @@ fn told_of(issue: &Issue, shared: &[SharedScope], ran_in: &RanIn) -> String {
             &format!(
                 "version={VERSION} issue={} state={LIVE}{}",
                 issue.id,
-                ran_in.marker_fields()
+                voice.marker_fields()
             )
         ),
     )
 }
 
 /// The reply telling the scopes another issue newly shares with `issue`.
-fn grown(issue: &Issue, new: &[SharedScope], ran_in: &RanIn) -> String {
+fn grown(issue: &Issue, new: &[SharedScope], voice: &Voice) -> String {
     let text = format!(
         "{}{}",
         issue_comment::opening(
-            &issue_comment::note(&format!(
-                "{}의 작업과 함께 내는 범위가 {}개 늘었습니다.",
-                issue.key,
-                new.len()
-            )),
+            &issue_comment::note(&voice.text.notice_grew(issue.key.as_ref(), new.len())),
             &[]
         ),
-        table(issue, new),
+        table(issue, new, voice.text),
     );
-    with_fact(text, ran_in)
+    with_fact(text, voice)
 }
 
 /// What the notice from `issue` says once its author edited it to say the two share no scope.
-fn withdrawn_notice(issue: &Issue, ran_in: &RanIn) -> String {
+fn withdrawn_notice(issue: &Issue, voice: &Voice) -> String {
     format!(
-        "{}두 이슈의 게시가 다시 같은 범위를 내면 이 알림이 다시 그 범위를 보입니다.\n\n{}{}",
+        "{}{}\n\n{}{}",
         issue_comment::opening(
-            &issue_comment::note(&format!(
-                "{}의 작업은 지금 이 이슈와 같은 범위를 내지 않습니다.",
-                issue.key
-            )),
+            &issue_comment::note(&voice.text.notice_shares_none(issue.key.as_ref())),
             &[]
         ),
-        ran_in
+        voice.text.notice_shares_none_how(),
+        voice
             .fact()
             .map_or_else(String::new, |fact| format!("- {fact}\n\n")),
         marker::block(
@@ -982,7 +973,7 @@ fn withdrawn_notice(issue: &Issue, ran_in: &RanIn) -> String {
             &format!(
                 "version={VERSION} issue={} state={WITHDRAWN}{}",
                 issue.id,
-                ran_in.marker_fields()
+                voice.marker_fields()
             )
         ),
     )
@@ -991,45 +982,45 @@ fn withdrawn_notice(issue: &Issue, ran_in: &RanIn) -> String {
 /// What withdrawing the notice from `issue` says in the notice's thread before resolving it, where
 /// the publish cannot edit the notice: a reply, which reaches the sessions that already read the
 /// notice and the people following it.
-fn withdrawal(issue: &Issue, ran_in: &RanIn) -> String {
+fn withdrawal(issue: &Issue, voice: &Voice) -> String {
     let text = format!(
-        "{}지금 두 이슈의 게시가 함께 내는 범위가 없습니다.\n",
+        "{}{}\n",
         issue_comment::opening(
-            &issue_comment::note(&format!(
-                "{}의 작업과 같은 범위를 낸다는 알림을 거둡니다.",
-                issue.key
-            )),
+            &issue_comment::note(&voice.text.notice_withdrawn(issue.key.as_ref())),
             &[]
         ),
+        voice.text.notice_withdrawn_why(),
     );
-    with_fact(text, ran_in)
+    with_fact(text, voice)
 }
 
-/// `text`, which ends with a line break, and then where it was posted from, as `ran_in` says, as a
-/// paragraph of its own.
-fn with_fact(mut text: String, ran_in: &RanIn) -> String {
-    if let Some(fact) = ran_in.fact() {
+/// `text`, which ends with a line break, and then where it was posted from, as a paragraph of its
+/// own.
+fn with_fact(mut text: String, voice: &Voice) -> String {
+    if let Some(fact) = voice.fact() {
         let _ = write!(text, "\n- {fact}\n");
     }
     text
 }
 
 /// The shared scopes as a table, with when `issue` and the issue it is posted on first named each.
-fn table(issue: &Issue, shared: &[SharedScope]) -> String {
-    let mut text = format!(
-        "| 범위 | [{}](mention://issue/{})에서 처음 낸 때 | 이 이슈에서 처음 낸 때 |\n|---|---|---|\n",
-        issue.key, issue.id
+fn table(issue: &Issue, shared: &[SharedScope], text: &Text) -> String {
+    let mut table = format!(
+        "| {} | {} | {} |\n|---|---|---|\n",
+        text.notice_scope(),
+        text.notice_named_there(issue_comment::mention(&issue.key, &issue.id)),
+        text.notice_named_here(),
     );
     for shared in shared {
         let _ = writeln!(
-            text,
+            table,
             "| `{}` | {} | {} |",
             shared.scope.to_string().replace('|', "\\|"),
-            shared.here.cell(),
-            shared.there.cell()
+            shared.here.cell(text),
+            shared.there.cell(text)
         );
     }
-    text
+    table
 }
 
 fn time(at: Timestamp) -> String {
@@ -1047,8 +1038,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::agent_cli::Sessions;
     use crate::agent_cli::tests::{CLAUDE_ID, in_claude_code, in_codex, outside};
+    use crate::agent_cli::{RanIn, Sessions};
+    use crate::board_text::tests::english;
     use crate::snapshot::{KEY, ScopesFrom};
     use coflight_contract::CommitSha;
 
@@ -1220,7 +1212,7 @@ esac
             .unwrap();
         let reply = fs::read_to_string(replies).unwrap();
         assert!(
-            reply.starts_with("/note APP-1의 작업과 같은 범위를 낸다는 알림을 거둡니다.\n")
+            reply.starts_with("/note This withdraws the notice that the work on APP-1 shares scopes with this issue.\n")
                 && !reply.contains("```coflight"),
             "{reply}"
         );
@@ -1240,18 +1232,18 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(notices.done, [(IssueKey::from("APP-3"), Act::Told)]);
         assert_eq!(notices.sharing[0].scopes[0].there.at, at(5));
         let posted = fs::read_to_string(root.join("posted-1")).unwrap();
         assert!(
-            posted.starts_with("/note APP-1의 작업이 이 이슈와 같은 범위 1개를 냅니다.\n\n| 범위 | [APP-1](mention://issue/issue-1)에서 처음 낸 때 | 이 이슈에서 처음 낸 때 |\n|---|---|---|\n| `api:orders` | 2026-12-04 10:00 UTC | 2026-12-04 10:05 UTC |\n")
+            posted.starts_with("/note The work on APP-1 touches 1 scope this issue touches too.\n\n| Scope | First named on [APP-1](mention://issue/issue-1) | First named on this issue |\n|---|---|---|\n| `api:orders` | 2026-12-04 10:00 UTC | 2026-12-04 10:05 UTC |\n")
                 && posted.ends_with("scope-notice version=0 issue=issue-1 state=live\n```\n"),
             "{posted}"
         );
         assert!(
-            posted.contains("(줄어든 범위는 알리지 않습니다)"),
+            posted.contains("one they no longer share is not."),
             "{posted}"
         );
         assert_eq!(ours.told["issue-3"].comment, "c-1");
@@ -1263,12 +1255,12 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(calls(root), before, "an unchanged pair asked Multica");
 
         let both = theirs(&[("api:orders", 5), ("db:orders", 8)]);
-        let notices = compare(&multica, &this, &mut ours, &both, &RanIn::Run);
+        let notices = compare(&multica, &this, &mut ours, &both, &english(RanIn::Run));
         assert_eq!(
             notices.done,
             [(
@@ -1284,7 +1276,7 @@ esac
         assert!(
             fs::read_to_string(root.join("posted-2"))
                 .unwrap()
-                .starts_with("/note APP-1의 작업과 함께 내는 범위가 1개 늘었습니다.\n"),
+                .starts_with("/note This issue shares 1 more scope with the work on APP-1.\n"),
         );
 
         let before = calls(root);
@@ -1293,7 +1285,7 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(calls(root), before, "sharing fewer scopes was told");
 
@@ -1303,7 +1295,7 @@ esac
             &this,
             &mut ours,
             &theirs(&[("ui:cart", 5)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(notices.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         let made = &calls(root)[before.len()..];
@@ -1315,8 +1307,7 @@ esac
         );
         let withdrawn = fs::read_to_string(root.join("edited-1")).unwrap();
         assert!(
-            withdrawn
-                .starts_with("/note APP-1의 작업은 지금 이 이슈와 같은 범위를 내지 않습니다.\n")
+            withdrawn.starts_with("/note The work on APP-1 shares no scope with this issue now.\n")
                 && withdrawn
                     .ends_with("scope-notice version=0 issue=issue-1 state=withdrawn\n```\n"),
             "{withdrawn}"
@@ -1352,7 +1343,7 @@ esac
             &this,
             &mut ours,
             &theirs(&[("ui:cart", 5)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(
             calls(root),
@@ -1366,7 +1357,7 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5), ("web:cart", 9)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(
             notices.done,
@@ -1385,11 +1376,12 @@ esac
         assert!(
             fs::read_to_string(root.join("posted-1"))
                 .unwrap()
-                .starts_with("/note APP-1의 작업과 함께 내는 범위가 1개 늘었습니다.\n"),
+                .starts_with("/note This issue shares 1 more scope with the work on APP-1.\n"),
         );
         let renewed = fs::read_to_string(root.join("edited-1")).unwrap();
         assert!(
-            renewed.starts_with("/note APP-1의 작업이 이 이슈와 같은 범위 2개를 냅니다.\n")
+            renewed
+                .starts_with("/note The work on APP-1 touches 2 scopes this issue touches too.\n")
                 && renewed.ends_with("state=live\n```\n"),
             "{renewed}"
         );
@@ -1403,7 +1395,7 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5), ("db:orders", 8)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(calls(root), before, "a scope told before was told again");
     }
@@ -1433,7 +1425,7 @@ esac
             &this,
             &mut ours,
             &[issue(3, Some(&snapshot(&[("api:orders", 5)])))],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert!(notices.done.is_empty() && notices.failed.is_empty());
         assert!(!calls(root).contains("issue comment"), "{}", calls(root));
@@ -1461,7 +1453,7 @@ esac
         let live = "/note …\n```coflight\nscope-notice version=0 issue=issue-1 state=live\n```\n";
         timeline(root, &[("c-1", live, true), ("c-5", live, false)]);
 
-        let notices = compare(&multica, &this, &mut ours, &theirs, &RanIn::Run);
+        let notices = compare(&multica, &this, &mut ours, &theirs, &english(RanIn::Run));
         assert_eq!(notices.done, [(IssueKey::from("APP-3"), Act::Found)]);
         assert_eq!(ours.told["issue-3"].comment, "c-5");
         assert!(ours.telling.is_empty() && !calls(root).contains("issue comment"));
@@ -1487,7 +1479,7 @@ esac
             3,
             Some(&snapshot(&[("api:orders", 5), ("db:orders", 6)])),
         )];
-        let notices = compare(&multica, &this, &mut ours, &theirs, &RanIn::Run);
+        let notices = compare(&multica, &this, &mut ours, &theirs, &english(RanIn::Run));
         assert_eq!(
             notices.done,
             [(
@@ -1562,13 +1554,19 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         let posted = fs::read_to_string(root.join("posted-1")).unwrap();
         timeline(root, &[("c-1", &posted, false)]);
 
         let before = calls(root);
-        compare(&multica, &this, &mut ours, &theirs(&[]), &RanIn::Run);
+        compare(
+            &multica,
+            &this,
+            &mut ours,
+            &theirs(&[]),
+            &english(RanIn::Run),
+        );
         assert_withdrawn_by_reply(root, &calls(root)[before.len()..], "c-1");
         assert_eq!(ours.withdrawn["issue-3"].comment, "c-1");
 
@@ -1578,7 +1576,7 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5)]),
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(notices.done, [(IssueKey::from("APP-3"), Act::Told)]);
         assert_eq!(ours.told["issue-3"].comment, "c-3");
@@ -1600,30 +1598,30 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5)]),
-            &in_claude_code(),
+            &english(in_claude_code()),
         );
         let notice = posted(1);
         assert!(
             notice.ends_with(&format!(
-                "그 상태를 보입니다.\n\n- 세션: Claude Code `1a5b3c47`\n\n```coflight\nscope-notice version=0 issue=issue-1 state=live claude_code={CLAUDE_ID}\n```\n"
+                "this notice says so.\n\n- Session: Claude Code `1a5b3c47`\n\n```coflight\nscope-notice version=0 issue=issue-1 state=live claude_code={CLAUDE_ID}\n```\n"
             )),
             "{notice}"
         );
         timeline(root, &[("c-1", &notice, false)]);
 
         let both = theirs(&[("api:orders", 5), ("db:orders", 8)]);
-        compare(&multica, &this, &mut ours, &both, &in_codex());
+        compare(&multica, &this, &mut ours, &both, &english(in_codex()));
         assert!(
-            posted(2).ends_with(" |\n\n- 세션: Codex `3a4b5c6d`\n"),
+            posted(2).ends_with(" |\n\n- Session: Codex `3a4b5c6d`\n"),
             "{}",
             posted(2)
         );
         let none = theirs(&[("ui:cart", 5)]);
-        compare(&multica, &this, &mut ours, &none, &in_codex());
+        compare(&multica, &this, &mut ours, &none, &english(in_codex()));
         let edited = fs::read_to_string(root.join("edited-1")).unwrap();
         assert!(
             edited.contains(
-                "보입니다.\n\n- 세션: Codex `3a4b5c6d`\n\n```coflight\nscope-notice version=0 issue=issue-1 state=withdrawn "
+                "shows them again.\n\n- Session: Codex `3a4b5c6d`\n\n```coflight\nscope-notice version=0 issue=issue-1 state=withdrawn "
             ),
             "{edited}"
         );
@@ -1635,10 +1633,14 @@ esac
             &this,
             &mut ours,
             &theirs(&[("api:orders", 5)]),
-            &outside(),
+            &english(outside()),
         );
-        compare(&multica, &this, &mut ours, &none, &outside());
-        assert!(posted(3).ends_with("없습니다.\n"), "{}", posted(3));
+        compare(&multica, &this, &mut ours, &none, &english(outside()));
+        assert!(
+            posted(3).ends_with("share no scope now.\n"),
+            "{}",
+            posted(3)
+        );
     }
 
     #[test]
@@ -1663,7 +1665,7 @@ esac
             &this,
             &mut ours,
             &[issue(3, Some(&snapshot(&[("api:orders", 5)])))],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(found.done, [(IssueKey::from("APP-3"), Act::Found)]);
         assert_eq!(ours.told["issue-3"].comment, "c-9");
@@ -1674,12 +1676,24 @@ esac
             .metadata
             .insert(KEY.to_owned(), MetadataValue::String("{}".to_owned()));
         let before = calls(root);
-        compare(&multica, &this, &mut ours, &[unreadable], &RanIn::Run);
+        compare(
+            &multica,
+            &this,
+            &mut ours,
+            &[unreadable],
+            &english(RanIn::Run),
+        );
         assert_eq!(calls(root), before, "an unreadable snapshot was compared");
         assert!(ours.told.contains_key("issue-3"));
 
         let before = calls(root);
-        let removed = compare(&multica, &this, &mut ours, &[issue(3, None)], &RanIn::Run);
+        let removed = compare(
+            &multica,
+            &this,
+            &mut ours,
+            &[issue(3, None)],
+            &english(RanIn::Run),
+        );
         assert_eq!(removed.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         assert_withdrawn(&calls(root)[before.len()..], "c-9");
     }
@@ -1707,7 +1721,7 @@ esac
             &this,
             &mut ours,
             &[issue(3, Some(&snapshot(&[("ui:cart", 5)])))],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(parted.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         assert_withdrawn(&calls(root)[before.len()..], "c-9");
@@ -1722,7 +1736,7 @@ esac
             &mut told,
             &mut telling,
             &[sharing.clone(), issue(4, None)],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(cleared.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         assert_withdrawn(&calls(root)[before.len()..], "c-10");
@@ -1734,7 +1748,7 @@ esac
             &mut told,
             &mut telling,
             &[sharing],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(unread.failed.len(), 1);
         assert_eq!(telling, telling_3);
@@ -1769,7 +1783,7 @@ esac
             &this,
             &mut ours,
             &[planning(issue(3, None), &[("api:orders", 2)])],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(told.done, [(IssueKey::from("APP-3"), Act::Told)]);
         let shared = &told.sharing[0].scopes[0];
@@ -1785,8 +1799,9 @@ esac
         );
         let notice = fs::read_to_string(root.join("posted-1")).unwrap();
         assert!(
-            notice
-                .contains("| `api:orders` | 2026-12-04 10:00 UTC | 2026-12-04 10:02 UTC (예정) |"),
+            notice.contains(
+                "| `api:orders` | 2026-12-04 10:00 UTC | 2026-12-04 10:02 UTC (planned) |"
+            ),
             "{notice}"
         );
 
@@ -1795,7 +1810,13 @@ esac
             issue(3, Some(&snapshot(&[("api:orders", 7)]))),
             &[("api:orders", 2)],
         );
-        let moved = compare(&multica, &this, &mut ours, &[changing], &RanIn::Run);
+        let moved = compare(
+            &multica,
+            &this,
+            &mut ours,
+            &[changing],
+            &english(RanIn::Run),
+        );
         assert!(moved.done.is_empty(), "{:?}", moved.done);
         assert_eq!(moved.sharing[0].scopes[0].there.how, Naming::Changed);
         assert_eq!(
@@ -1817,7 +1838,7 @@ esac
             &this,
             &mut ours,
             &[planning(issue(3, None), &[])],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(dropped.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
 
@@ -1828,7 +1849,7 @@ esac
             &planner,
             &mut ours,
             &[issue(4, Some(&snapshot(&[("ui:cart", 5)])))],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(planned_here.sharing[0].scopes[0].here.how, Naming::Planned);
     }
@@ -1868,7 +1889,7 @@ esac
             &this,
             &mut ours,
             &[issue(3, Some(&snapshot(&[("ui:cart", 5)])))],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(withdrawn.done, [(IssueKey::from("APP-3"), Act::Withdrew)]);
         let made = calls(root);
@@ -1894,7 +1915,7 @@ esac
             &this,
             &mut ours,
             &[issue(3, Some(&snapshot(&[("api:orders", 5)])))],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(
             told.done,
@@ -1933,13 +1954,13 @@ esac
                 3,
                 Some(&snapshot(&[("api:orders", 5), ("db:orders", 5)])),
             )],
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert_eq!(again.done, [(IssueKey::from("APP-3"), Act::Told)]);
         assert!(
             fs::read_to_string(root.join("posted-1"))
                 .unwrap()
-                .contains("같은 범위 2개를"),
+                .contains("touches 2 scopes"),
         );
 
         ours.told.insert(
@@ -1950,7 +1971,7 @@ esac
             },
         );
         fs::write(root.join("timeline-issue-1.json"), "not a timeline").unwrap();
-        let unread = compare(&multica, &this, &mut ours, &[], &RanIn::Run);
+        let unread = compare(&multica, &this, &mut ours, &[], &english(RanIn::Run));
         assert_eq!(unread.done, []);
         assert_eq!(unread.failed.len(), 2, "{unread:?}");
         assert_eq!(
@@ -1970,7 +1991,7 @@ esac
         )
         .unwrap();
         let before = calls(root);
-        let forgotten = compare(&multica, &this, &mut ours, &[], &RanIn::Run);
+        let forgotten = compare(&multica, &this, &mut ours, &[], &english(RanIn::Run));
         assert_eq!(
             forgotten.done,
             [
@@ -1993,7 +2014,7 @@ esac
         assert!(
             fs::read_to_string(root.join("posted-2"))
                 .unwrap()
-                .starts_with("/note APP-8이 단 범위 알림은 더 성립하지 않습니다.")
+                .starts_with("/note The scope notice from APP-8 no longer holds.")
         );
     }
 }

@@ -275,16 +275,18 @@ repository.
 - Keep the spec agents follow in git. Give the board words a person understands without opening the spec
   or any link, through the work verbs, roadmap items ([Declare the roadmap](repository-contract.md#declare-the-roadmap))
   and branch facts ([Declare branch facts](repository-contract.md#declare-branch-facts)).
-- Coflight posts in Korean; write what you pass in Korean too. In Korean text, write what git and GitHub
-  name (branch, commit, push, merge, pull request, merge queue, review) as they write it, neither
-  translated nor transliterated, with the particle following the sound (`branch를`, `commit을`).
+- Write what you pass in the language the repository's contract
+  [declares](repository-contract.md#declare-the-language), the one Coflight writes in around it. In Korean,
+  write what git and GitHub name (branch, commit, push, merge, pull request, merge queue, review) as they
+  write it, neither translated nor transliterated, with the particle following the sound (`branch를`,
+  `commit을`).
 - Link only what opens without a checkout: documents on the base branch, and pull requests. Coflight adds
   the item's source (`source`), and the pull request in a work verb's comment. A file only on the work
   branch does not open before it is pushed, and its link breaks once the branch is deleted after landing.
 
 | Place | Put | Leave out |
 |---|---|---|
-| Title (`start --title`, an item's `title`) | A sentence saying what changes once the work is done, telling it apart from other work in the project. A repository with several areas puts the area before an item's title (`결제: …`) | Branch names, commit type prefixes, plan slugs |
+| Title (`start --title`, an item's `title`) | A sentence saying what changes once the work is done, telling it apart from other work in the project. A repository with several areas puts the area before an item's title (`Payments: …`) | Branch names, commit type prefixes, plan slugs |
 | Description of the work (`start --description`, the brief flags) | Work under a roadmap item (`--parent`): one or two sentences of why, with `--description`. Work with no item (`--no-parent`): this is the only place the board explains it, so pass a brief field by field instead (`--background`, `--goal`, `--non-goal`, `--impact`, `--acceptance-criterion`, once per entry) | The spec in the source: two copies drift. Paths and addresses of files only on the work branch. Values Coflight adds itself, such as planned scopes |
 | An item's brief (`brief`) | A list per field. Coflight puts the source link (`source`) at the top of the description; with no brief, it puts only a placeholder | The spec agents follow (technical conditions, file paths). Schedule, assignee and progress, which Multica's due date, assignee and comments hold. What the item waits for, which its `awaits` or a blocking relation holds |
 | Comment (`--message`, a branch fact's `message`, `--commit`) | At most one per verb call. The message is the comment's first line, the only part inboxes and notifications show: the one line a person needs then (what review found, what waits on whom, what landing changed, what comes next), with the commit at that point | Progress that changes every pass: each change adds a comment and buries the inbox and the timeline. Words that need the code to make sense (finding grades, file paths, identifiers) |
@@ -294,9 +296,8 @@ repository.
 
 Pass the content field by field; Coflight draws the shape. Roadmap items and `coflight work start` take the
 same fields; what each holds is in the `Brief` of `coflight schema coflight-roadmap-items.v1.schema.json`
-and in `coflight work start --help`. Coflight draws the field headings in English, and you write the
-entries in Korean. From the agent's spec (goal, success criteria, constraints, verification), carry over
-only what a person judges by:
+and in `coflight work start --help`. From the agent's spec (goal, success criteria, constraints,
+verification), carry over only what a person judges by:
 
 - **Goal** (`goal`): the spec's goal, as a number when measurable. Do not repeat the title.
 - **Acceptance criteria** (`acceptance_criteria`): only success criteria a person can check. Leave out what
@@ -309,7 +310,7 @@ Each entry:
 
 - One fact on one line; no fixed count. A long field means it is time to split the work or move detail to
   the spec. An entry is one-line Markdown, so code and links render.
-- A range in words ("에서 …까지"), never with `~`: Multica renders what lies between two `~` in one paragraph
+- A range in words ("from … to …"), never with `~`: Multica renders what lies between two `~` in one paragraph
   of an issue description as strikethrough, and breaks code inside it.
 - Never starting with `[ ]`: it renders as a checkbox, but the next sync or `work start` unchecks it.
 - Another issue mentioned with a link on its key, like `[APP-12](mention://issue/APP-12)`. A bare key stays
@@ -373,7 +374,7 @@ work sessions side by side. Claude Code and Codex may be mixed.
 - A subagent runs in its parent session's checkout, so it writes to the same issue. Give other issues to
   other work sessions.
 - A local session writes to Multica as its person, so Coflight names the agent session in each comment and
-  snapshot it writes. The `세션:` line shows the id's last 8 characters, and the marker holds the whole id.
+  snapshot it writes. The `Session:` line shows the id's last 8 characters, and the marker holds the whole id.
   It records where a command ran, not who ran it: a command a person types inside the session counts as
   that session's. A Claude Code session's id equals the `session_id` it exports through OpenTelemetry, so
   the team's observability system can find that session's usage.

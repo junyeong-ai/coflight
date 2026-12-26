@@ -4,8 +4,7 @@
 //! so every checkout of an issue continues one issue branch on one base.
 
 use coflight_multica::{
-    Issue, Multica, MulticaError, Project, ProjectId, ProjectResource, Repository,
-    RepositoryIdentity,
+    Multica, MulticaError, Project, ProjectId, ProjectResource, Repository, RepositoryIdentity,
 };
 
 use crate::git::{Git, GitError};
@@ -87,7 +86,7 @@ pub(crate) fn sole_project(
 }
 
 /// The repositories `project` lists, which its issues' base branch is read from.
-pub(crate) fn repositories_of(
+fn repositories_of(
     multica: &Multica,
     project: &ProjectId,
 ) -> Result<Vec<Repository>, MulticaError> {
@@ -102,15 +101,6 @@ pub(crate) fn repositories_of(
 }
 
 impl BaseBranch {
-    /// The base branch of `issue`'s work in the checkout `git`.
-    pub(crate) fn of_issue(
-        multica: &Multica,
-        git: &Git,
-        issue: &Issue,
-    ) -> Result<Self, BaseBranchError> {
-        Self::of_project(multica, git, issue.project.as_ref())
-    }
-
     /// The base branch in the checkout `git` of the work of an issue in `project`, or in none.
     pub(crate) fn of_project(
         multica: &Multica,

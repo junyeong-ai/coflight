@@ -11,7 +11,7 @@ use coflight_multica::{
     COMMENT_MAX_CHARS, Comment, CommentId, Issue, IssueKey, Multica, MulticaError,
 };
 
-use crate::agent_cli::RanIn;
+use crate::board_text::Voice;
 use crate::issue_comment;
 use crate::marker;
 use crate::sha256;
@@ -50,8 +50,8 @@ pub(crate) enum NoteError {
 }
 
 /// Leaves `content` on `noted` as a note, naming `noting`, the issue of the checkout that leaves
-/// it, when there is one, and recording it there. Both say they were left where `ran_in` says. A first word
-/// `/note` of `content` is the one the note opens with, not a second. Left again with the same
+/// it, when there is one, and recording it there, both in `voice`. A first word `/note` of `content`
+/// is the one the note opens with, not a second. Left again with the same
 /// words from the same issue, or from none, neither is posted twice for 7 days. Returns the note's
 /// comment.
 pub(crate) fn leave(
@@ -59,7 +59,7 @@ pub(crate) fn leave(
     noting: Option<&Issue>,
     noted: &Issue,
     content: &str,
-    ran_in: &RanIn,
+    voice: &Voice,
 ) -> Result<CommentId, NoteError> {
     if let Some(noting) = noting.filter(|noting| noting.id == noted.id) {
         return Err(NoteError::Itself(noting.key.clone()));
@@ -68,8 +68,8 @@ pub(crate) fn leave(
     if content.is_empty() {
         return Err(NoteError::Empty);
     }
-    let left = note(noting, content, ran_in);
-    let recorded = noting.map(|_| record(noted, content, ran_in));
+    let left = note(noting, content, voice);
+    let recorded = noting.map(|_| record(noted, content, voice));
     let chars = recorded
         .iter()
         .chain([&left])
@@ -120,7 +120,7 @@ fn key(parts: &[&str]) -> String {
 
 /// The note `content` on another issue: its first line after `/note`, the rest of it, then the
 /// issue `noting` that left it, when there is one, and where it was left from.
-fn note(noting: Option<&Issue>, content: &str, ran_in: &RanIn) -> String {
+fn note(noting: Option<&Issue>, content: &str, voice: &Voice) -> String {
     let (headline, body) = content.split_once('\n').unwrap_or((content, ""));
     let mut text = issue_comment::opening(&issue_comment::note(headline.trim_end()), &[]);
     let body: Vec<&str> = body
@@ -131,9 +131,13 @@ fn note(noting: Option<&Issue>, content: &str, ran_in: &RanIn) -> String {
         let _ = write!(text, "{}\n\n", body.join("\n"));
     }
     let facts: Vec<String> = noting
-        .map(|noting| format!("남긴 이슈: [{}](mention://issue/{})", noting.key, noting.id))
+        .map(|noting| {
+            voice
+                .text
+                .note_from(issue_comment::mention(&noting.key, &noting.id))
+        })
         .into_iter()
-        .chain(ran_in.fact())
+        .chain(voice.fact())
         .collect();
     for fact in &facts {
         let _ = writeln!(text, "- {fact}");
@@ -143,32 +147,33 @@ fn note(noting: Option<&Issue>, content: &str, ran_in: &RanIn) -> String {
     }
     text.push_str(&marker::block(
         NOTE_KIND,
-        &format!("version={VERSION}{}", ran_in.marker_fields()),
+        &format!("version={VERSION}{}", voice.marker_fields()),
     ));
     text
 }
 
 /// The record of the note `content` on `noted`, on the issue that left it.
-fn record(noted: &Issue, content: &str, ran_in: &RanIn) -> String {
+fn record(noted: &Issue, content: &str, voice: &Voice) -> String {
     let quoted = content.lines().fold(String::new(), |mut quoted, line| {
         let _ = writeln!(quoted, "> {line}");
         quoted
     });
-    let fact = ran_in
+    let fact = voice
         .fact()
         .map_or_else(String::new, |fact| format!("- {fact}\n\n"));
     format!(
-        "{}{quoted}\n[{key}](mention://issue/{issue})의 세션이 새 댓글로 읽습니다.\n\n{fact}{}",
+        "{}{quoted}\n{}\n\n{fact}{}",
         issue_comment::opening(
-            &issue_comment::note(&format!("{}에 노트를 남겼습니다.", noted.key)),
+            &issue_comment::note(&voice.text.note_left(noted.key.as_ref())),
             &[]
         ),
+        voice
+            .text
+            .note_read(issue_comment::mention(&noted.key, &noted.id)),
         marker::block(
             NOTED_KIND,
-            &format!("version={VERSION}{}", ran_in.marker_fields())
+            &format!("version={VERSION}{}", voice.marker_fields())
         ),
-        key = noted.key,
-        issue = noted.id,
     )
 }
 
@@ -179,6 +184,8 @@ mod tests {
     use coflight_multica::{IssueId, Priority, StatusKey};
 
     use super::*;
+    use crate::agent_cli::RanIn;
+    use crate::board_text::tests::english;
 
     fn issue(id: &str, key: &str) -> Issue {
         Issue {
@@ -214,7 +221,7 @@ mod tests {
                 noting,
                 &issue("issue-2", "APP-2"),
                 content,
-                &RanIn::Run,
+                &english(RanIn::Run),
             )
         };
         let app_1 = issue("issue-1", "APP-1");

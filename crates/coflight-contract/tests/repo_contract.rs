@@ -1,6 +1,8 @@
 //! What a maintainer meets when `coflight.toml` is right, and when it is wrong.
 
-use coflight_contract::{BranchLinking, ContractError, Pointer, Problem, RepoContract, Rule};
+use coflight_contract::{
+    BranchLinking, ContractError, Language, Pointer, Problem, RepoContract, Rule,
+};
 
 const FULL: &str = r#"
 version = 0
@@ -98,12 +100,26 @@ fn a_contract_reads_with_its_defaults() {
     let bare = RepoContract::parse("version = 0").unwrap();
     assert!(bare.setup.is_empty() && bare.writable.is_empty());
     assert_eq!(bare.branch_linking, BranchLinking::Session);
+    assert_eq!(bare.language, Language::English);
     assert_eq!(
         (bare.scopes, bare.roadmap, bare.branches),
         (None, None, None)
     );
     let open = RepoContract::parse("version = 0\n[scopes]\nrun = \"scripts/scopes\"\n").unwrap();
     assert!(open.scopes.unwrap().accepts("anything:at-all"));
+}
+
+#[test]
+fn the_contract_names_a_language_by_its_tag() {
+    for language in Language::ALL {
+        let text = format!("version = 0\nlanguage = \"{}\"\n", language.tag());
+        assert_eq!(RepoContract::parse(&text).unwrap().language, language);
+        assert_eq!(Language::tagged(language.tag()), Some(language));
+    }
+    assert!(matches!(
+        RepoContract::parse("version = 0\nlanguage = \"korean\"\n"),
+        Err(ContractError::Shape { .. })
+    ));
 }
 
 #[test]

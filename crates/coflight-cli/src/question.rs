@@ -11,7 +11,7 @@ use coflight_multica::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::agent_cli::RanIn;
+use crate::board_text::Voice;
 use crate::issue_comment::{self, Ask};
 use crate::marker;
 use crate::sha256;
@@ -80,14 +80,14 @@ pub(crate) enum AskError {
 }
 
 /// Asks `asked` `content` from `asking`: posts the question on `asked`, asking for answers in its
-/// thread, and records it on `asking`. Both say they were asked where `ran_in` says. Asked again with the same
-/// words, neither is posted twice for 7 days, wherever it is asked from.
+/// thread, and records it on `asking`, both in `voice`. Asked again with the same words, neither is
+/// posted twice for 7 days, wherever it is asked from.
 pub(crate) fn ask(
     multica: &Multica,
     asking: &Issue,
     asked: &Issue,
     content: &str,
-    ran_in: &RanIn,
+    voice: &Voice,
 ) -> Result<Question, AskError> {
     if asked.id == asking.id {
         return Err(AskError::Itself(asking.key.clone()));
@@ -101,14 +101,14 @@ pub(crate) fn ask(
         key: asked.key.to_string(),
         comment: "0".repeat(COMMENT_ID_CHARS),
     };
-    let chars = record(&unposted, content, ran_in).chars().count();
+    let chars = record(&unposted, content, voice).chars().count();
     if chars > COMMENT_MAX_CHARS {
         return Err(AskError::Long { chars });
     }
     let posted = multica.comment_once(
         &asked.id,
         None,
-        &question(asking, content, ran_in),
+        &question(asking, content, voice),
         &key(&[
             QUESTION_KIND,
             asking.id.as_ref(),
@@ -125,7 +125,7 @@ pub(crate) fn ask(
         .comment_once(
             &asking.id,
             None,
-            &record(&question, content, ran_in),
+            &record(&question, content, voice),
             &key(&[ASKED_KIND, posted.id.as_ref()]),
         )
         .map_err(|error| AskError::Unrecorded {
@@ -152,52 +152,55 @@ fn key(parts: &[&str]) -> String {
 
 /// Where a comment was posted from, as a paragraph of its own before its marker, or nothing in a
 /// run.
-fn fact(ran_in: &RanIn) -> String {
-    ran_in
+fn fact(voice: &Voice) -> String {
+    voice
         .fact()
         .map_or_else(String::new, |fact| format!("- {fact}\n\n"))
 }
 
 /// The question `asking` puts on another issue.
-fn question(asking: &Issue, content: &str, ran_in: &RanIn) -> String {
-    let this = &asking.key;
+fn question(asking: &Issue, content: &str, voice: &Voice) -> String {
+    let this = asking.key.as_ref();
     format!(
-        "{}{content}\n\n묻는 이슈: [{this}](mention://issue/{})\n\n{}{}",
+        "{}{content}\n\n{}\n\n{}{}",
         issue_comment::opening(
-            &format!("{this}의 작업에서 이 이슈에 묻습니다."),
+            &voice.text.question_asks(this),
             &[Ask {
-                label: "답",
-                items: vec![format!(
-                    "이 댓글에 답글로 답합니다. {this}의 세션이 답글을 새 댓글로 읽습니다."
-                )],
+                label: &voice.text.question_answer(),
+                items: vec![voice.text.question_answer_how(this)],
             }],
         ),
-        asking.id,
-        fact(ran_in),
+        voice
+            .text
+            .question_from(issue_comment::mention(this, &asking.id)),
+        fact(voice),
         marker::block(
             QUESTION_KIND,
             &format!(
                 "version={VERSION} issue={}{}",
                 asking.id,
-                ran_in.marker_fields()
+                voice.marker_fields()
             )
         ),
     )
 }
 
 /// The record of `question` on the issue that asked it.
-fn record(question: &Question, content: &str, ran_in: &RanIn) -> String {
+fn record(question: &Question, content: &str, voice: &Voice) -> String {
     let quoted = content.lines().fold(String::new(), |mut quoted, line| {
         let _ = writeln!(quoted, "> {line}");
         quoted
     });
     format!(
-        "{}{quoted}\n답은 [{key}](mention://issue/{issue})의 문의 댓글 스레드에 달리고, 이 이슈의 세션이 새 댓글로 읽습니다.\n\n{}{}",
+        "{}{quoted}\n{}\n\n{}{}",
         issue_comment::opening(
-            &issue_comment::note(&format!("{}에 물었습니다.", question.key)),
+            &issue_comment::note(&voice.text.question_asked(question.key.as_str())),
             &[]
         ),
-        fact(ran_in),
+        voice
+            .text
+            .question_answers_come(issue_comment::mention(&question.key, &question.issue)),
+        fact(voice),
         marker::block(
             ASKED_KIND,
             &format!(
@@ -205,11 +208,9 @@ fn record(question: &Question, content: &str, ran_in: &RanIn) -> String {
                 question.issue,
                 question.key,
                 question.comment,
-                ran_in.marker_fields()
+                voice.marker_fields()
             )
         ),
-        key = question.key,
-        issue = question.issue,
     )
 }
 
@@ -220,6 +221,8 @@ mod tests {
     use coflight_multica::{IssueId, IssueKey, Priority, StatusKey};
 
     use super::*;
+    use crate::agent_cli::RanIn;
+    use crate::board_text::tests::english;
 
     fn issue(id: &str, key: &str) -> Issue {
         Issue {
@@ -256,7 +259,7 @@ mod tests {
             &issue("issue-1", "APP-1"),
             &issue("issue-2", "APP-2"),
             &lines,
-            &RanIn::Run,
+            &english(RanIn::Run),
         );
         assert!(
             matches!(asked, Err(AskError::Long { chars }) if chars > COMMENT_MAX_CHARS),
@@ -268,7 +271,7 @@ mod tests {
                 &issue("issue-1", "APP-1"),
                 &issue("issue-2", "APP-2"),
                 "Which label?",
-                &RanIn::Run,
+                &english(RanIn::Run),
             ),
             Err(AskError::Multica(MulticaError::Spawn { .. }))
         ));

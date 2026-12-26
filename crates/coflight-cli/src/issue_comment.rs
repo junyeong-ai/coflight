@@ -3,7 +3,7 @@
 //! The first line says what happened in plain words, with no Markdown; what someone must do follows
 //! it as a quote with a bold label; the body comes after.
 
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 
 /// What someone must do about a comment: a label and one sentence per thing.
 pub(crate) struct Ask<'a> {
@@ -31,6 +31,12 @@ pub(crate) fn opening(headline: &str, asks: &[Ask<'_>]) -> String {
         }
     }
     text
+}
+
+/// The link to the issue `id` that says `text`, such as its key, which Multica shows as a chip that
+/// opens the issue.
+pub(crate) fn mention(text: impl Display, id: impl Display) -> String {
+    format!("[{text}](mention://issue/{id})")
 }
 
 /// The headline of a comment Coflight puts on another issue only to tell it something. Multica
@@ -104,24 +110,24 @@ mod tests {
     fn the_headline_comes_first_and_what_to_do_follows_it_as_a_quote() {
         assert_eq!(opening("Did it.", &[]), "Did it.\n\n");
         let one = Ask {
-            label: "답할 것",
+            label: "To answer",
             items: vec!["Move it.".to_owned()],
         };
         assert_eq!(
             opening("Did it.", std::slice::from_ref(&one)),
-            "Did it.\n\n> **답할 것:** Move it.\n\n"
+            "Did it.\n\n> **To answer:** Move it.\n\n"
         );
         let two = Ask {
-            label: "확인할 것",
+            label: "To check",
             items: vec!["One.".to_owned(), "Two.".to_owned()],
         };
         let none = Ask {
-            label: "중복",
+            label: "None",
             items: Vec::new(),
         };
         assert_eq!(
             opening("Did it.", &[two, none, one]),
-            "Did it.\n\n> **확인할 것**\n> - One.\n> - Two.\n\n> **답할 것:** Move it.\n\n"
+            "Did it.\n\n> **To check**\n> - One.\n> - Two.\n\n> **To answer:** Move it.\n\n"
         );
     }
 }

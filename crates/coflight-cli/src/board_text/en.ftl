@@ -1,0 +1,173 @@
+session = Session: { $sessions }
+
+work_started = Working on `{ $branch }`
+work_in_review = In review
+work_in_review_round = In review, round { $round }
+work_waiting = Waiting
+work_noted = Recorded the work
+work_landed = Landed
+work_dropped = Dropped
+work_branch_moved = Moved the branch: `{ $from }` → `{ $to }`
+work_waits_on = Waiting for: { $issues }
+
+branches_moved_back = Moved the status back to what git says.
+branches_moved_back_why = This issue was moved to `{ $from }` on the board, but the repository says its branch is `{ $state }`, so this moves it back to `{ $to }`. To keep it elsewhere, change what git says.
+
+roadmap_item = This is the roadmap item `{ $item }`. Until work on it starts, the title and the description follow [the source]({ $source }), so change them there, and leave your thoughts in a comment.
+roadmap_closed_as_done = The roadmap says this item is done, so this moves the issue to `{ $to }`.
+roadmap_closed_as_dropped = The roadmap says this item was dropped, so this moves the issue to `{ $to }`.
+roadmap_closed_with_sub_issues = The roadmap no longer plans this item and every sub-issue is finished, so this moves the issue to `{ $to }`.
+roadmap_reason = Reason: { $reason }
+roadmap_left = The roadmap no longer plans this item (`{ $item }`). It does not say whether the item was done or dropped, so this issue stays as it is.
+roadmap_left_to_close = Move it to `done` if it was done, or to `cancelled` if it was dropped.
+roadmap_left_to_sub_issues = Once every sub-issue is finished, this issue closes too. To close it sooner, move it to `done` if it was done, or to `cancelled` if it was dropped.
+roadmap_left_reopens = If the item comes back to the roadmap after that, this issue is reopened.
+heading_decisions = To decide
+heading_awaits = Waiting for
+heading_background = Background
+heading_goal = Goal
+heading_non_goals = Non-goals
+heading_impact = Impact
+heading_acceptance_criteria = Acceptance criteria
+
+notice_shares = The work on { $issue } touches { $count ->
+    [one] { $count } scope
+   *[other] { $count } scopes
+} this issue touches too.
+notice_shares_how = This does not say which of the two lands first. A scope the two come to share later is told in a reply in this thread; one they no longer share is not. When they share none, or share again, this notice says so.
+notice_grew = This issue shares { $count ->
+    [one] { $count } more scope
+   *[other] { $count } more scopes
+} with the work on { $issue }.
+notice_shares_none = The work on { $issue } shares no scope with this issue now.
+notice_shares_none_how = When the two share scopes again, this notice shows them again.
+notice_withdrawn = This withdraws the notice that the work on { $issue } shares scopes with this issue.
+notice_withdrawn_why = The two issues share no scope now.
+notice_ended = The scope notice from { $issue } no longer holds.
+notice_ended_why = That issue is finished, or is no longer compared with this one, and nothing it publishes withdraws the notice.
+notice_scope = Scope
+notice_named_there = First named on { $issue }
+notice_named_here = First named on this issue
+notice_planned = { $time } (planned)
+
+question_asks = The work on { $issue } asks this issue a question.
+question_answer = Answer
+question_answer_how = Reply to this comment. The sessions of { $issue } read the replies as new comments.
+question_from = Asked from: { $issue }
+question_asked = Asked { $issue } a question.
+question_answers_come = Answers come in the thread of the question on { $issue }, and the sessions of this issue read them as new comments.
+
+note_from = Left from: { $issue }
+note_left = Left a note on { $issue }.
+note_read = The sessions of { $issue } read it as a new comment.
+
+refused = Coflight did not start this run.
+refused_repositories = This project lists { $count } repositories, so there is no telling whose `coflight.toml` to follow. Coflight's wrappers take only issues of a project with one repository.
+refused_local_directory = This project lists a local folder. Coflight's wrappers take no run that works in place in a person's own folder.
+refused_base_branch = The base branch could not be told.
+refused_base_commit = The base commit or the repository contract there could not be read.
+refused_contract = At the base commit { $commit }, `{ $file }` could not be read. No run starts until this issue's branch starts from a commit of the base branch whose contract can be read. Fix the contract on the base branch, and if this issue's branch is already pushed, rebase it onto the fixed commit or merge that commit into it.
+refused_setup_exited = A setup command failed (exit code { $code }), so the run was not started.
+refused_setup_signalled = A setup command was ended by a signal, so the run was not started.
+refused_setup_timed_out = A setup command ran past its time limit ({ $limit }), so the run was not started.
+refused_setup_output = Its output may hold secrets, so it is not posted here: it is in `{ $file }` in the run's workdir, on the machine the daemon runs on.
+refused_setup_not_run = The setup commands could not be run: { $reason }
+refused_argument = Coflight's wrappers pass on to the agent CLI only the arguments they know. The argument `{ $argument }`, from the runtime profile or the agent's settings, is not one of them.
+refused_setting = The setting `{ $setting }` in `--settings` could widen the sandbox Coflight sets or run outside it, so it is not taken.
+refused_unreadable_argument = The value given with `{ $argument }` could not be read: { $reason }
+refused_coflight_missing = `coflight` is not beside the wrapper (`{ $path }`). Install `coflight`, `coflight-claude` and `coflight-codex` of one release together in one folder.
+refused_path = A path that is not UTF-8 or holds a `:` cannot be handed to the agent CLI: `{ $path }`
+refused_codex_version = Coflight has checked the sandbox settings, the reviewer and a run's hooks from Codex 0.175.0 on. Upgrade Codex on the machine the daemon runs on, and it takes this run. Found: { $found }
+refused_codex_home = There is no `CODEX_HOME` of the run's own. Coflight's wrapper does not write a run's hooks into the daemon owner's Codex settings, so it takes Codex runs only from a daemon that gives each run a `CODEX_HOME`.
+refused_codex_hooks = The hooks could not be put in the run's `CODEX_HOME`: { $reason }
+refused_claude_settings = On this branch, `{ $file }` sets entries that widen Claude Code's sandbox (`sandbox`, `permissions.allow`, `permissions.additionalDirectories`) otherwise than the base commit does. A run may rerun commands outside the sandbox, so Claude Code applies these entries, and the branch's change would widen it. Put them back as the base commit has them, or change them on the base branch, bring that into this branch and assign the issue again.
+refused_git_directory = The checkout's git directory is outside the checkout (`{ $path }`). Coflight's wrappers start a run only in a clone whose `.git` is inside it. If a checkout made another way is left in this workdir, delete the workdir and assign the issue again. If none is, the `multica` on the daemon's machine did not make such a clone: upgrade both `multica` and Coflight, and assign the issue again.
+refused_workdir = The run's workdir could not be read: { $reason }
+refused_wrapper_path = The wrapper could not read its own path: { $reason }
+refused_multica = The run's issue, project or checkout could not be had from Multica.
+refused_checkout = The checkout could not be read.
+refused_branch = The checkout could not be moved to the issue's branch.
+refused_branch_record = The checkout is on `{ $branch }`, but the issue could not record that branch. Work on a branch no issue records does not show on the board, so the run was not started.
+
+doc_title = Work in flight
+doc_gathered_at = Gathered at: { $time }
+doc_counts = Waiting on a person: { $decisions }. Work under way: { $under_way }. Issues not started: { $not_started }.
+doc_counts_with_plans = Waiting on a person: { $decisions }. Work under way: { $under_way }. Roadmap items started with nobody assigned: { $plans }. Issues not started: { $not_started }.
+doc_unread = Issues whose timeline, runs or parent issue could not be read: { $count }. The tables show them as "unreadable".
+doc_gathered_by = Gathered by: { $name }. It holds only the issues this person can see.
+doc_projects = Projects: { $projects }
+doc_copy = This is a copy as of the time it was gathered.
+doc_times = All times are UTC{ $offset }.
+doc_more = and { $count } more
+doc_person = Waiting on a person
+doc_person_nothing = Nothing.
+doc_decisions = Roadmap items waiting for a decision
+doc_decisions_do = Work on these starts or goes on once the decision is made. Read the issue's description and leave the decision in a comment. The item leaves this list once the roadmap takes the decision in.
+doc_stopped = Runs that stopped
+doc_stopped_do = The last run of an issue assigned to an agent or a squad failed or was cancelled, and none ran since. Assign it again, change who has it, or close the issue.
+doc_waiting = Issues waiting with no blocker
+doc_waiting_do = No issue finishing ends this wait: the work goes on once what the latest comment says has happened. If it is yours to do, do it. If it is another issue's work, set that issue as a blocker. If it has happened and the issue is still `blocked`, move its status on.
+doc_absent = Issues whose branch cannot be found
+doc_absent_do = The branch the issue records is in no checkout and not on the remote, so the repository cannot tell what became of the work. Move the issue to `done` if it landed, or to `cancelled` if it was dropped. If it goes on elsewhere, run `coflight work start --issue <issue key> --rebind` on that branch.
+doc_left_under = Issues left under a finished roadmap item
+doc_left_under_do = The roadmap item above is finished and this issue is not. If this work is finished too, close it; if it goes on, move it under the item it goes on with.
+doc_departed = Items off the roadmap for a person to close
+doc_departed_do = The roadmap no longer plans these, and Coflight did not close them: the roadmap did not say whether they were done or dropped, or they are in a status a person put them in. Move each to `done` if it was done, or to `cancelled` if it was dropped.
+doc_ended = Planned roadmap items whose issue ended
+doc_ended_do = The roadmap still plans these, but their issues are finished. If the item is finished, take it off the roadmap; if work is left, reopen the issue.
+doc_areas = Roadmap by area
+doc_outside_items = Work under no roadmap item
+doc_blocked = Issues waiting for other issues
+doc_sharing = Issues that share scopes
+doc_sharing_how = The work on the two issues changes scopes the repository names alike. Scope notices tell each issue of the other.
+doc_projects_work = Work under way by project
+doc_no_work = No work is under way.
+doc_plans = Roadmap items started with nobody assigned: { $count }. They are in the roadmap by area.
+doc_not_started = Issues not started, left out of the table: { $count }.
+
+column_issue = Issue
+column_item = Item
+column_project = Project
+column_area = Area
+column_status = Status
+column_assignee = Assignee
+column_parent = Parent issue
+column_recorded = Last recorded
+column_comment = Latest comment
+column_run = Last run
+column_published = Published
+column_decisions = To decide
+column_awaits = Waiting for
+column_blockers = Waiting for
+column_sub_issues = Unfinished sub-issues
+column_absent_since = Missing since
+column_branch = Branch
+column_finished_item = Finished item
+column_sharing_issue = Shares with
+column_scopes = Scopes
+column_under_way = Under way
+column_waiting = Waiting
+column_resting = No sub-issue under way
+column_not_started = Not started
+column_next = Next item
+
+cell_none = none
+cell_unreadable = unreadable
+cell_resting = no sub-issue under way
+cell_no_area = No area
+cell_no_project = No project
+cell_unlisted_project = Unlisted project `{ $project }`
+cell_not_gathered = issue not gathered here
+cell_earlier_stage = earlier stage
+cell_not_started_waiting = { $count } ({ $waiting } waiting)
+cell_waits = waiting for: { $wait }
+cell_waits_and_more = waiting for: { $wait } and { $count } more
+cell_scopes_and_more = { $scopes } and { $count } more
+cell_published = published
+cell_published_scopes = published: { $scopes }
+cell_published_no_command = published: no scopes command
+cell_planned = planned: { $scopes }
+cell_run_running = running
+cell_run_completed = completed
+cell_run_failed = failed
+cell_run_cancelled = cancelled

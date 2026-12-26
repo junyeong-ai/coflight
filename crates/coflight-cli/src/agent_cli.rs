@@ -53,11 +53,11 @@ impl RanIn {
         })
     }
 
-    /// The fact a comment lists, without its list mark, or `None` where there is no session to name:
-    /// in a run, and outside any agent session.
-    pub(crate) fn fact(&self) -> Option<String> {
+    /// The sessions a comment names, or `None` where there are none to name: in a run, and outside
+    /// any agent session.
+    pub(crate) fn sessions(&self) -> Option<&Sessions> {
         match self {
-            Self::Sessions(sessions) if !sessions.is_empty() => Some(format!("세션: {sessions}")),
+            Self::Sessions(sessions) if !sessions.is_empty() => Some(sessions),
             Self::Run | Self::Sessions(_) => None,
         }
     }
@@ -327,19 +327,24 @@ pub(crate) mod tests {
 
     #[test]
     fn a_comment_says_where_it_ran_with_the_end_of_each_id_and_its_marker_the_whole_ids() {
-        let said = |ran_in: RanIn| (ran_in.fact(), ran_in.marker_fields());
+        let said = |ran_in: RanIn| {
+            (
+                ran_in.sessions().map(ToString::to_string),
+                ran_in.marker_fields(),
+            )
+        };
         let sessions = |claude_code, codex| RanIn::Sessions(Sessions { claude_code, codex });
         assert_eq!(
             said(sessions(Some(id(CLAUDE_ID)), None)),
             (
-                Some("세션: Claude Code `1a5b3c47`".to_owned()),
+                Some("Claude Code `1a5b3c47`".to_owned()),
                 format!(" claude_code={CLAUDE_ID}")
             )
         );
         assert_eq!(
             said(sessions(None, Some(id(CODEX_ID)))),
             (
-                Some("세션: Codex `3a4b5c6d`".to_owned()),
+                Some("Codex `3a4b5c6d`".to_owned()),
                 format!(" codex={CODEX_ID}")
             )
         );
@@ -352,14 +357,14 @@ pub(crate) mod tests {
         assert_eq!(
             said(sessions(Some(id(CLAUDE_ID)), Some(id(CODEX_ID)))),
             (
-                Some("세션: Claude Code `1a5b3c47`, Codex `3a4b5c6d`".to_owned()),
+                Some("Claude Code `1a5b3c47`, Codex `3a4b5c6d`".to_owned()),
                 format!(" claude_code={CLAUDE_ID} codex={CODEX_ID}")
             )
         );
         assert_eq!(
             said(sessions(Some(id(CLAUDE_ID)), Some(Session::Unnamed))),
             (
-                Some("세션: Claude Code `1a5b3c47`, Codex".to_owned()),
+                Some("Claude Code `1a5b3c47`, Codex".to_owned()),
                 format!(" claude_code={CLAUDE_ID}")
             )
         );

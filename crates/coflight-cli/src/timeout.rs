@@ -15,19 +15,6 @@ pub(crate) enum Failed {
     TimedOut(Timeout),
 }
 
-impl Failed {
-    /// As a Korean sentence reads it before `실행을 시작하지 않았습니다`: `실패해(종료 코드 3)`.
-    pub(crate) fn in_korean(self) -> String {
-        match self {
-            Self::Exited(status) => match status.code() {
-                Some(code) => format!("실패해(종료 코드 {code})"),
-                None => "시그널을 받고 끝나".to_owned(),
-            },
-            Self::TimedOut(timeout) => format!("제한 시간({:#})을 넘겨", timeout.duration()),
-        }
-    }
-}
-
 /// As the agent reads it: `failed (exit status: 101)`.
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

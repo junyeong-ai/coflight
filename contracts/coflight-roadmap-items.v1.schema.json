@@ -2,7 +2,7 @@
   "$defs": {
     "Brief": {
       "additionalProperties": false,
-      "description": "What a piece of work is for, for the people following the board, which Coflight draws as its\nissue's description: each field under the heading its `title` names, in this order. An entry is\none line holding one fact, in words a person follows without the code, and there is no limit on\nhow many. It is inline Markdown: code and links read as they do on Multica, a link to another\nissue (`[APP-12](mention://issue/APP-12)`) included.",
+      "description": "What a piece of work is for, for the people following the board, which Coflight draws as its\nissue's description: each field under a heading of its own, in this order. An entry is one line\nholding one fact, in words a person follows without the code, and there is no limit on how\nmany. It is inline Markdown: code and links read as they do on Multica, a link to another issue\n(`[APP-12](mention://issue/APP-12)`) included.",
       "properties": {
         "acceptance_criteria": {
           "description": "The results particular to this work that a person checks to call it done, not the steps\nevery change takes.",

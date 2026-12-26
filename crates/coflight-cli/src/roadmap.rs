@@ -16,8 +16,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use coflight_contract::{
-    ContractError, PlannedItem, RepoContract, RoadmapCommand, RoadmapItem, RoadmapItems,
-    RoadmapItemsError, ScopesCommand,
+    PlannedItem, RepoContract, RoadmapCommand, RoadmapItem, RoadmapItems, RoadmapItemsError,
+    ScopesCommand,
 };
 use coflight_multica::{
     Issue, IssueId, IssueKey, IssueScope, IssueUpdate, LabelId, MetadataValue, Multica,
@@ -29,7 +29,9 @@ use jiff::Timestamp;
 
 use crate::agent_cli::RanIn;
 use crate::area_label::{self, AreaLabels};
-use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
+use crate::base_branch::{self, BaseBranchError, ProjectError};
+use crate::base_branch_head::{BaseBranchHead, BaseBranchHeadError};
+use crate::board_text::{Text, Voice};
 use crate::brief;
 use crate::git::{Git, GitError};
 use crate::issue_branch;
@@ -160,12 +162,8 @@ pub(crate) enum RoadmapError {
     },
     #[error("the base branch `{branch}` has no `{file}` at {head}, so it declares no roadmap", file = RepoContract::FILE)]
     NoContract { branch: String, head: CommitSha },
-    #[error("`{file}` on the base branch `{branch}` at {head} cannot be read: {cause}", file = RepoContract::FILE)]
-    Contract {
-        branch: String,
-        head: CommitSha,
-        cause: ContractError,
-    },
+    #[error(transparent)]
+    BaseBranchHead(#[from] BaseBranchHeadError),
     #[error(
         "`{file}` on the base branch `{branch}` at {head} declares no `[roadmap]` command",
         file = RepoContract::FILE
@@ -372,22 +370,17 @@ pub(crate) fn run(
         Some(name) => Project::named(&projects, name)?,
         None => base_branch::sole_project(multica, reads.repository())?,
     };
-    let base_branch = BaseBranch::of_project(multica, git, Some(&project.id))?;
+    let base_branch = reads.base_branch(Some(&project.id))?;
     let branch = base_branch.name();
     git.fetch_branches(&[branch])?;
-    let head = git.fetched_head(branch)?;
-    let contract = match git.file_at(&head, RepoContract::FILE)? {
-        None => {
-            return Err(RoadmapError::NoContract {
-                branch: branch.to_owned(),
-                head,
-            });
-        }
-        Some(text) => RepoContract::parse(&text).map_err(|cause| RoadmapError::Contract {
+    let at_head = BaseBranchHead::read(git, &base_branch)?;
+    let voice = Voice::new(at_head.language(), reads.ran_in().clone());
+    let head = at_head.commit;
+    let Some(contract) = at_head.contract else {
+        return Err(RoadmapError::NoContract {
             branch: branch.to_owned(),
-            head: head.clone(),
-            cause,
-        })?,
+            head,
+        });
     };
     let Some(command) = &contract.roadmap else {
         return Err(RoadmapError::NoCommand {
@@ -414,6 +407,7 @@ pub(crate) fn run(
     let board = Board {
         places: places(&items),
         multica,
+        voice,
         catalog: reads.catalog().clone(),
         repository: reads.repository().clone(),
         workflows: projects
@@ -627,6 +621,8 @@ fn places(items: &RoadmapItems) -> BTreeMap<String, u32> {
 /// What a run reads once and writes through.
 struct Board<'a> {
     multica: &'a Multica,
+    /// How what is written on the items' issues reads.
+    voice: Voice,
     catalog: StatusCatalog,
     repository: RepositoryIdentity,
     /// The projects that follow a workflow of their own.
@@ -894,7 +890,10 @@ impl Board<'_> {
             let scopes = scopes.cloned().unwrap_or_default();
             differing.extend([
                 (Field::Title, issue.title != item.title),
-                (Field::Description, issue.description != described(item)),
+                (
+                    Field::Description,
+                    issue.description != described(item, self.voice.text),
+                ),
                 (
                     Field::Refs,
                     recorded_json(issue, REFS_KEY) != list_json(&item.refs).as_deref(),
@@ -1024,7 +1023,7 @@ impl Board<'_> {
                     self.multica
                         .set_metadata(&issue.id, LEFT_KEY, &self.now.to_string())?;
                 }
-                close_item(self.multica, &issue, &to, &why, reads.ran_in())?;
+                close_item(self.multica, &issue, &to, &why, &self.voice)?;
                 Ok(Did::Closed {
                     issue: issue.key,
                     to,
@@ -1040,7 +1039,7 @@ impl Board<'_> {
                 self.multica.comment(
                     &issue.id,
                     None,
-                    &left_note(&key, reopens, sub_issues_open, reads.ran_in()),
+                    &left_note(&key, reopens, sub_issues_open, &self.voice),
                 )?;
                 self.multica
                     .set_metadata(&issue.id, LEFT_KEY, &self.now.to_string())?;
@@ -1077,7 +1076,7 @@ impl Board<'_> {
         item: &PlannedItem,
         scopes: Option<&BTreeSet<Scope>>,
     ) -> Result<Did, RoadmapError> {
-        let description = described(item);
+        let description = described(item, self.voice.text);
         let created = self.multica.create_issue(&NewIssue {
             title: &item.title,
             description: &description,
@@ -1223,7 +1222,7 @@ impl Board<'_> {
         fields: &[Field],
         scopes: Option<&BTreeSet<Scope>>,
     ) -> Result<(), RoadmapError> {
-        let description = described(item);
+        let description = described(item, self.voice.text);
         self.multica.update_issue(
             &issue.id,
             &IssueUpdate {
@@ -1346,7 +1345,7 @@ fn wanted_back(issue: &Issue) -> bool {
 const CLOSED: &str = "closed";
 
 /// Moves the item issue `issue` to `to`, `done` or `cancelled`, for `why`, saying so on it first in
-/// a note from where `ran_in` says. The note goes before the move, and is left only when none since
+/// a note in `voice`. The note goes before the move, and is left only when none since
 /// the issue's last status change already moves it to `to`, whoever posted it: a run or work verb
 /// retried after the move failed leaves one note, a note someone deleted is left again, and a
 /// roadmap whose answer changed in between gets a note for the status it now moves to. Two closings
@@ -1356,7 +1355,7 @@ pub(crate) fn close_item(
     issue: &Issue,
     to: &StatusKey,
     why: &Closing,
-    ran_in: &RanIn,
+    voice: &Voice,
 ) -> Result<(), MulticaError> {
     let timeline = multica.timeline(&issue.id)?;
     let since_last_move = timeline
@@ -1373,33 +1372,28 @@ pub(crate) fn close_item(
         TimelineEntry::StatusChanged(_) => false,
     });
     if !noted {
-        multica.comment(&issue.id, None, &closing_note(to, why, ran_in))?;
+        multica.comment(&issue.id, None, &closing_note(to, why, voice))?;
     }
     multica.set_status(&issue.id, to, RunStart::Suppressed)
 }
 
 /// The note on an item's issue as it is moved to `to`, `done` or `cancelled`, for `why`, with the
-/// roadmap's reason when it gave one, posted from where `ran_in` says. It opens with `/note`, so it
+/// roadmap's reason when it gave one, written in `voice`. It opens with `/note`, so it
 /// starts no agent's run, and ends with a [`CLOSED`] marker naming `to`, by which a retry finds it.
 /// The sessions following the item and its sub-issues read it as a new comment.
-fn closing_note(to: &StatusKey, why: &Closing, ran_in: &RanIn) -> String {
-    let because = match why {
-        Closing::Done { .. } => "로드맵이 이 항목이 끝났다고 알려",
-        Closing::Dropped { .. } => "로드맵이 이 항목을 그만두었다고 알려",
-        Closing::SubIssuesFinished => "로드맵이 더는 이 항목을 계획하지 않고 하위 이슈가 모두 끝나",
+fn closing_note(to: &StatusKey, why: &Closing, voice: &Voice) -> String {
+    let (text, status) = (voice.text, to.as_ref());
+    let headline = match why {
+        Closing::Done { .. } => text.roadmap_closed_as_done(status),
+        Closing::Dropped { .. } => text.roadmap_closed_as_dropped(status),
+        Closing::SubIssuesFinished => text.roadmap_closed_with_sub_issues(status),
     };
-    let particle = if *to == StatusKey::done() {
-        "으로"
-    } else {
-        "로"
-    };
-    let mut note = issue_comment::note(&format!("{because} 이 이슈를 `{to}`{particle} 옮깁니다."));
-    note.push_str("\n\n");
+    let mut note = issue_comment::opening(&issue_comment::note(&headline), &[]);
     let facts: Vec<String> = why
         .reason()
-        .map(|reason| format!("이유: {reason}"))
+        .map(|reason| text.roadmap_reason(reason))
         .into_iter()
-        .chain(ran_in.fact())
+        .chain(voice.fact())
         .collect();
     for fact in &facts {
         note.push_str("- ");
@@ -1411,7 +1405,7 @@ fn closing_note(to: &StatusKey, why: &Closing, ran_in: &RanIn) -> String {
     }
     note.push_str(&marker::block(
         CLOSED,
-        &format!("version=0 to={to}{}", ran_in.marker_fields()),
+        &format!("version=0 to={to}{}", voice.marker_fields()),
     ));
     note
 }
@@ -1419,21 +1413,20 @@ fn closing_note(to: &StatusKey, why: &Closing, ran_in: &RanIn) -> String {
 /// The note on an issue once the roadmap no longer plans its item `key` and cannot tell whether
 /// it was done or dropped. It asks the people following it to close it, or, when
 /// `sub_issues_open`, says it closes once its open sub-issues finish. It opens with `/note`, so it
-/// starts no agent's run. It says the issue is reopened if the key comes back when `reopens`, and
-/// where it was posted from, as `ran_in` says.
-fn left_note(key: &str, reopens: bool, sub_issues_open: bool, ran_in: &RanIn) -> String {
-    let mut note = format!(
-        "/note 로드맵이 더는 이 항목(`{key}`)을 계획하지 않습니다. 끝났는지 그만두었는지는 로드맵이 알려 주지 않아 이 이슈를 그대로 둡니다. "
-    );
-    note.push_str(if sub_issues_open {
-        "하위 이슈가 모두 끝나면 이 이슈도 닫습니다. 그 전에 닫으려면 끝났으면 `done`으로, 그만두었으면 `cancelled`로 옮겨 주세요."
+/// starts no agent's run. It says the issue is reopened if the key comes back when `reopens`.
+fn left_note(key: &str, reopens: bool, sub_issues_open: bool, voice: &Voice) -> String {
+    let text = voice.text;
+    let mut said = vec![text.roadmap_left(key)];
+    said.push(if sub_issues_open {
+        text.roadmap_left_to_sub_issues()
     } else {
-        "끝났으면 `done`으로, 그만두었으면 `cancelled`로 옮겨 주세요."
+        text.roadmap_left_to_close()
     });
     if reopens {
-        note.push_str(" 닫은 뒤 같은 항목이 로드맵에 다시 오르면 이 이슈를 다시 엽니다.");
+        said.push(text.roadmap_left_reopens());
     }
-    if let Some(fact) = ran_in.fact() {
+    let mut note = issue_comment::note(&said.join(" "));
+    if let Some(fact) = voice.fact() {
         note.push_str("\n\n- ");
         note.push_str(&fact);
     }
@@ -1457,21 +1450,25 @@ fn recorded_json<'a>(issue: &'a Issue, key: &str) -> Option<&'a str> {
 /// read before the description is edited here and stays out of the brief's last section, then what
 /// it leaves people to decide, what it awaits, and its brief drawn. Multica drops a description's
 /// last line break, so it ends without one.
-fn described(item: &PlannedItem) -> String {
+fn described(item: &PlannedItem, text: &Text) -> String {
     let note = format!(
-        "> 로드맵 항목 `{}`입니다. 일이 시작되기 전까지 제목과 설명은 [원본]({})을 따르니, 고칠 것은 원본에서 고치고 의견은 댓글로 남겨 주세요.",
-        item.key, item.source
+        "> {}",
+        text.roadmap_item(item.key.as_str(), item.source.as_str())
     );
     let mut sections = vec![note];
     for (heading, lines) in [
-        ("To decide", &item.decisions),
-        ("Waiting for", &item.awaits),
+        (text.heading_decisions(), &item.decisions),
+        (text.heading_awaits(), &item.awaits),
     ] {
         if !lines.is_empty() {
-            sections.push(brief::section(heading, lines));
+            sections.push(brief::section(&heading, lines));
         }
     }
-    sections.extend(item.brief.as_deref().map(brief::markdown));
+    sections.extend(
+        item.brief
+            .as_deref()
+            .map(|brief| brief::markdown(brief, text)),
+    );
     sections.join("\n\n")
 }
 
@@ -1807,33 +1804,15 @@ mod tests {
 
     use super::*;
     use crate::agent_cli::tests::in_claude_code;
-    use crate::work::tests::{BRANCH, Board, git, now};
+    use crate::work::tests::{Board, now};
 
     /// Declares on the remote's `main` the scopes prefix `unit:` and a roadmap command that keeps
     /// the keys it is given in `tracked` and prints `items`, which each test writes.
     fn declared(board: &Board) {
         let root = board.root.path().display();
-        let contract = format!(
+        board.declares(&format!(
             "version = 0\n\n[scopes]\nrun = \"true\"\nprefixes = [\"unit:\"]\n\n[roadmap]\nrun = \"cat > '{root}/tracked'; cat '{root}/items'\"\n"
-        );
-        git(&board.work, &["switch", "--quiet", "main"]);
-        fs::write(board.work.join(RepoContract::FILE), contract).unwrap();
-        git(&board.work, &["add", "--all"]);
-        git(
-            &board.work,
-            &[
-                "-c",
-                "user.name=Someone",
-                "-c",
-                "user.email=someone@example.com",
-                "commit",
-                "--quiet",
-                "--message",
-                "roadmap",
-            ],
-        );
-        git(&board.work, &["push", "--quiet", "origin", "main"]);
-        git(&board.work, &["switch", "--quiet", BRANCH]);
+        ));
     }
 
     /// Has the roadmap command print `items`, in the format's version.
@@ -1914,7 +1893,7 @@ mod tests {
             [
                 Some("Sign-in".to_owned()),
                 Some("todo".to_owned()),
-                Some("> 로드맵 항목 `sign-in`입니다. 일이 시작되기 전까지 제목과 설명은 [원본](https://example.com/roadmap.md#sign-in)을 따르니, 고칠 것은 원본에서 고치고 의견은 댓글로 남겨 주세요.".to_owned()),
+                Some("> This is the roadmap item `sign-in`. Until work on it starts, the title and the description follow [the source](https://example.com/roadmap.md#sign-in), so change them there, and leave your thoughts in a comment.".to_owned()),
                 Some("sign-in".to_owned()),
                 Some(r#"["plan-auth"]"#.to_owned()),
                 Some(board.git.repository().unwrap().as_str().to_owned()),
@@ -1928,7 +1907,7 @@ mod tests {
         assert_eq!(
             board.read(21, "description").as_deref(),
             Some(
-                "> 로드맵 항목 `reset`입니다. 일이 시작되기 전까지 제목과 설명은 [원본](https://example.com/roadmap.md#reset)을 따르니, 고칠 것은 원본에서 고치고 의견은 댓글로 남겨 주세요.\n\n### Background\n- Resets take a call.\n\n### Goal\n- A link by email resets a password.\n\n### Impact\n- Support\n\n### Acceptance criteria\n1. A link resets it once."
+                "> This is the roadmap item `reset`. Until work on it starts, the title and the description follow [the source](https://example.com/roadmap.md#reset), so change them there, and leave your thoughts in a comment.\n\n### Background\n- Resets take a call.\n\n### Goal\n- A link by email resets a password.\n\n### Impact\n- Support\n\n### Acceptance criteria\n1. A link resets it once."
             )
         );
         assert_eq!(
@@ -2067,8 +2046,11 @@ mod tests {
         items(
             &board,
             &waiting(
-                &["제품 담당자가 링크의 유효 시간을 정합니다."],
-                &["메일 팀이 발송 도메인을 엽니다.", "보안 팀의 답"],
+                &["The product owner sets how long a link lasts."],
+                &[
+                    "The mail team opens the domain.",
+                    "The security team's answer",
+                ],
             ),
         );
         said(&board);
@@ -2078,14 +2060,14 @@ mod tests {
         };
         assert!(
             board.read(20, "description").is_some_and(|description| {
-                description.contains("남겨 주세요.\n\n### To decide\n- 제품 담당자가 링크의 유효 시간을 정합니다.\n\n### Waiting for\n- 메일 팀이 발송 도메인을 엽니다.\n- 보안 팀의 답\n\n### Background\n")
+                description.contains("in a comment.\n\n### To decide\n- The product owner sets how long a link lasts.\n\n### Waiting for\n- The mail team opens the domain.\n- The security team's answer\n\n### Background\n")
             })
         );
         assert_eq!(
             recorded(),
             [
-                r#"["제품 담당자가 링크의 유효 시간을 정합니다."]"#,
-                r#"["메일 팀이 발송 도메인을 엽니다.","보안 팀의 답"]"#
+                r#"["The product owner sets how long a link lasts."]"#,
+                r#"["The mail team opens the domain.","The security team's answer"]"#
             ]
             .map(|json| Some(json.to_owned()))
         );
@@ -2093,7 +2075,7 @@ mod tests {
         assert_eq!(said(&board), "`sign-in`: APP-20 is as the item says.\n");
         assert_eq!(board.writes(), writes);
 
-        items(&board, &waiting(&[], &["보안 팀의 답"]));
+        items(&board, &waiting(&[], &["The security team's answer"]));
         assert_eq!(
             said(&board),
             "`sign-in`: brought the description, decisions and waits of APP-20 to the item.\n"
@@ -2342,8 +2324,8 @@ mod tests {
         declared(&board);
         let waiting = |key: &str, title: &str| {
             let mut item = in_area(key, title, "Accounts");
-            item["decisions"] = json!(["제품 담당자가 순서를 정합니다."]);
-            item["awaits"] = json!(["보안 팀의 답"]);
+            item["decisions"] = json!(["The product owner sets the order."]);
+            item["awaits"] = json!(["The security team's answer"]);
             item
         };
         items_in_order(
@@ -2643,7 +2625,7 @@ mod tests {
         assert_eq!(
             noted(20, 1).as_deref(),
             Some(
-                "/note 로드맵이 더는 이 항목(`a`)을 계획하지 않습니다. 끝났는지 그만두었는지는 로드맵이 알려 주지 않아 이 이슈를 그대로 둡니다. 끝났으면 `done`으로, 그만두었으면 `cancelled`로 옮겨 주세요. 닫은 뒤 같은 항목이 로드맵에 다시 오르면 이 이슈를 다시 엽니다.\n\n- 세션: Claude Code `1a5b3c47`"
+                "/note The roadmap no longer plans this item (`a`). It does not say whether the item was done or dropped, so this issue stays as it is. Move it to `done` if it was done, or to `cancelled` if it was dropped. If the item comes back to the roadmap after that, this issue is reopened.\n\n- Session: Claude Code `1a5b3c47`"
             )
         );
         let at = Some(now().to_string());
@@ -2734,14 +2716,15 @@ mod tests {
         assert!(
             board
                 .read(20, "comment-1")
-                .is_some_and(|note| note.contains("하위 이슈가 모두 끝나면 이 이슈도 닫습니다.")),
+                .is_some_and(|note| note
+                    .contains("Once every sub-issue is finished, this issue closes too.")),
             "{:?}",
             board.read(20, "comment-1")
         );
         assert!(
             board
                 .read(22, "comment-1")
-                .is_some_and(|note| !note.contains("하위 이슈")),
+                .is_some_and(|note| !note.contains("sub-issue")),
             "{:?}",
             board.read(22, "comment-1")
         );
@@ -2756,14 +2739,14 @@ mod tests {
         assert_eq!(
             board.read(21, "comment-1").as_deref(),
             Some(
-                "/note 로드맵이 더는 이 항목을 계획하지 않고 하위 이슈가 모두 끝나 이 이슈를 `cancelled`로 옮깁니다.\n\n- 세션: Claude Code `1a5b3c47`\n\n```coflight\nclosed version=0 to=cancelled claude_code=7d0c5a3e-4b1f-4e2a-9c6d-2f8e1a5b3c47\n```\n"
+                "/note The roadmap no longer plans this item and every sub-issue is finished, so this moves the issue to `cancelled`.\n\n- Session: Claude Code `1a5b3c47`\n\n```coflight\nclosed version=0 to=cancelled claude_code=7d0c5a3e-4b1f-4e2a-9c6d-2f8e1a5b3c47\n```\n"
             )
         );
         assert!(
             board
                 .read(20, "comment-2")
                 .is_some_and(|note| note.starts_with(
-                    "/note 로드맵이 더는 이 항목을 계획하지 않고 하위 이슈가 모두 끝나 이 이슈를 `done`으로 옮깁니다."
+                    "/note The roadmap no longer plans this item and every sub-issue is finished, so this moves the issue to `done`."
                 )),
             "{:?}",
             board.read(20, "comment-2")
@@ -2807,7 +2790,7 @@ mod tests {
                 "\n\n```coflight\nclosed version=0 to={to} claude_code=7d0c5a3e-4b1f-4e2a-9c6d-2f8e1a5b3c47\n```\n"
             )
         };
-        let landed = "[#1153](https://example.com/pr/1153)으로 반영했습니다";
+        let landed = "landed with [#1153](https://example.com/pr/1153)";
         items(
             &board,
             &json!([{"state": "done", "key": "sign-in", "reason": landed}, {"state": "dropped", "key": "reset"}]),
@@ -2829,7 +2812,7 @@ mod tests {
         assert_eq!(
             notes(21),
             [format!(
-                "/note 로드맵이 이 항목을 그만두었다고 알려 이 이슈를 `cancelled`로 옮깁니다.\n\n- 세션: Claude Code `1a5b3c47`{}",
+                "/note The roadmap says this item was dropped, so this moves the issue to `cancelled`.\n\n- Session: Claude Code `1a5b3c47`{}",
                 closed("cancelled")
             )]
         );
@@ -2853,7 +2836,7 @@ mod tests {
             (
                 Some("done"),
                 vec![format!(
-                    "/note 로드맵이 이 항목이 끝났다고 알려 이 이슈를 `done`으로 옮깁니다.\n\n- 이유: {landed}\n- 세션: Claude Code `1a5b3c47`{}",
+                    "/note The roadmap says this item is done, so this moves the issue to `done`.\n\n- Reason: {landed}\n- Session: Claude Code `1a5b3c47`{}",
                     closed("done")
                 )]
             )

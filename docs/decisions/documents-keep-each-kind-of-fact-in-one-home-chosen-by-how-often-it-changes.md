@@ -70,7 +70,9 @@ On how documents should read, the maintainer said:
 5. **`docs/premises.md` is ordered by topic.** Each row gives the version and the method it was checked by; a row
    checked again is rewritten.
 6. **The repository's text is English:** documents, decision records, guides and commit messages. Two kinds of text are
-   not: what Coflight posts on Multica, in Korean, and verbatim quotes. `.claude/rules/language.md` holds the rule.
+   not: the Korean Coflight writes on Multica where a repository declares it
+   ([coflight-writes-on-the-board-in-the-language-the-repository-declares.md](coflight-writes-on-the-board-in-the-language-the-repository-declares.md)),
+   and verbatim quotes. `.claude/rules/language.md` holds the rule.
 7. **Documents are concise and key-point based.** The point comes first, sentences are short, lists and tables beat
    prose, and a Mermaid diagram stands in where a flow is easier seen than read.
 

@@ -22,6 +22,7 @@ path = "src/bin/coflight_codex.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+fluent-bundle.workspace = true
 jiff.workspace = true
 schemars.workspace = true
 serde.workspace = true
@@ -33,6 +34,7 @@ coflight-process.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+unic-langid.workspace = true
 
 [lints]
 workspace = true

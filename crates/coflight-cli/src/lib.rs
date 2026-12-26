@@ -5,7 +5,9 @@
 mod agent_cli;
 mod area_label;
 mod base_branch;
+mod base_branch_head;
 mod base_commit;
+mod board_text;
 mod branches;
 mod brief;
 mod git;
@@ -39,15 +41,18 @@ use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use coflight_contract::CommitSha;
-use coflight_multica::{DocId, IssueKey, Multica, RunContext};
+use coflight_contract::{CommitSha, Language};
+use coflight_multica::{DocId, Issue, IssueKey, Multica, RunContext};
 use jiff::tz::TimeZone;
 
 use crate::agent_cli::RanIn;
+use crate::base_branch::BaseBranch;
+use crate::base_branch_head::BaseBranchHead;
+use crate::board_text::{Text, Voice};
 use crate::git::Git;
 use crate::in_zone::InZone;
 use crate::work_in_flight::Projects;
-use crate::work_in_flight::doc::{self, Target, Written};
+use crate::work_in_flight::doc::{self, Shown, Target, Written};
 
 /// What `coflight work-in-flight` is asked to gather, and where it puts it.
 #[derive(Debug, clap::Args)]
@@ -66,6 +71,19 @@ pub struct WorkInFlightArgs {
     /// Needs `--project`.
     #[arg(long, value_name = "ID")]
     doc: Option<String>,
+    /// The language to show it in, `en` or `ko`. Without it, a doc `--doc` rewrites stays in the
+    /// language it was last written in, and all else is in English: what is gathered may be of
+    /// several repositories, so none of them says its language.
+    #[arg(long, value_name = "LANGUAGE", value_parser = language)]
+    language: Option<Language>,
+}
+
+/// The language `tag` names.
+fn language(tag: &str) -> Result<Language, String> {
+    Language::tagged(tag).ok_or_else(|| {
+        let tags: Vec<&str> = Language::ALL.map(Language::tag).to_vec();
+        format!("Coflight writes in {}", tags.join(" and "))
+    })
 }
 
 /// Why `coflight work-in-flight` showed nothing.
@@ -96,20 +114,26 @@ fn gather_work_in_flight(args: &WorkInFlightArgs) -> Result<String, Box<dyn Erro
         (None, false) => {
             let viewer = multica.signed_in_user()?;
             let work = work_in_flight::gather(&multica, projects)?;
-            return Ok(doc::render(&work, &viewer, &zone));
+            let shown = Shown {
+                text: Text::of(args.language.unwrap_or_default()),
+                zone: &zone,
+            };
+            return Ok(doc::render(&work, &viewer, shown));
         }
     };
-    Ok(match doc::write(&multica, projects, &target, &zone)? {
-        Written::Created(id) => {
-            format!(
-                "Wrote the work in flight to a new doc, {id}; pass `--doc {id}` to rewrite it.\n"
-            )
-        }
-        Written::Updated(id) => format!("Rewrote doc {id}.\n"),
-        Written::Unchanged(id) => {
-            format!("Doc {id} was written from the same facts, so it was not rewritten.\n")
-        }
-    })
+    Ok(
+        match doc::write(&multica, projects, &target, args.language, &zone)? {
+            Written::Created(id) => {
+                format!(
+                    "Wrote the work in flight to a new doc, {id}; pass `--doc {id}` to rewrite it.\n"
+                )
+            }
+            Written::Updated(id) => format!("Rewrote doc {id}.\n"),
+            Written::Unchanged(id) => {
+                format!("Doc {id} was written from the same facts, so it was not rewritten.\n")
+            }
+        },
+    )
 }
 
 /// What `coflight publish` is asked to publish.
@@ -312,11 +336,25 @@ fn ask_from_checkout(key: &str, content: &str) -> Result<String, Box<dyn Error +
         "no issue's work is on the branch this checkout is on, since no issue records it or several finished ones do, so there is no issue to ask for; link one with `coflight work start`",
     )?;
     let asked = multica.issue(key)?;
-    let question = question::ask(&multica, &asking, &asked, content, &RanIn::from_env())?;
+    let voice = voice_of_checkout(&multica, &git, Some(&asking))?;
+    let question = question::ask(&multica, &asking, &asked, content, &voice)?;
     Ok(format!(
         "Asked {} in comment {} and recorded the question on {}. Answers come as replies in that comment's thread, which `coflight new-comments` shows as new comments.\n",
         question.key, question.comment, asking.key
     ))
+}
+
+/// How what this checkout writes about the work of `issue`, the one its branch records, or about
+/// none, reads.
+fn voice_of_checkout(
+    multica: &Multica,
+    git: &Git,
+    issue: Option<&Issue>,
+) -> Result<Voice, Box<dyn Error + Send + Sync>> {
+    let project = issue.and_then(|issue| issue.project.as_ref());
+    let base_branch = BaseBranch::of_project(multica, git, project)?;
+    let language = BaseBranchHead::read(git, &base_branch)?.language();
+    Ok(Voice::new(language, RanIn::from_env()))
 }
 
 /// What `coflight note` is asked to leave.
@@ -357,13 +395,8 @@ fn note_from_checkout(key: &str, content: &str) -> Result<String, Box<dyn Error 
     let multica = Multica::from_env();
     let noting = issue_branch::of_checkout(&git, &multica)?;
     let noted = multica.issue(key)?;
-    let comment = note::leave(
-        &multica,
-        noting.as_ref(),
-        &noted,
-        content,
-        &RanIn::from_env(),
-    )?;
+    let voice = voice_of_checkout(&multica, &git, noting.as_ref())?;
+    let comment = note::leave(&multica, noting.as_ref(), &noted, content, &voice)?;
     let recorded = noting.map_or_else(String::new, |noting| {
         format!(" and recorded it on {}", noting.key)
     });
@@ -780,8 +813,8 @@ impl WorkArgs {
                     title: title.clone(),
                     description: flags
                         .brief()
-                        .map(|given| brief::markdown(&given))
-                        .or_else(|| description.clone()),
+                        .map(|brief| work::Description::Brief(Box::new(brief)))
+                        .or_else(|| description.clone().map(work::Description::Markdown)),
                     project: project.clone(),
                     assignee: assignee.clone(),
                     placement: match (parent, no_parent) {
@@ -1027,7 +1060,7 @@ mod tests {
         Ok(start)
     }
 
-    fn started(args: &[&str]) -> Result<Option<String>, clap::error::ErrorKind> {
+    fn started(args: &[&str]) -> Result<Option<work::Description>, clap::error::ErrorKind> {
         start(args).map(|start| start.description)
     }
 
@@ -1066,8 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn work_start_draws_a_whole_brief_as_the_description_and_refuses_a_part_or_one_beside_a_description()
-     {
+    fn work_start_takes_a_whole_brief_and_refuses_a_part_or_one_beside_a_description() {
         let brief = [
             "start",
             "--background",
@@ -1081,18 +1113,22 @@ mod tests {
             "--acceptance-criterion",
             "A used link does not.",
         ];
+        let lines = |lines: &[&str]| lines.iter().map(ToString::to_string).collect();
         assert_eq!(
-            started(&brief).unwrap().as_deref(),
-            Some(
-                "### Background\n- Only passwords sign people in.\n\n### Goal\n- A link by email signs people in.\n\n\
-                 ### Impact\n- App users\n\n### Acceptance criteria\n1. A link signs in.\n2. A used link does not."
-            )
+            started(&brief),
+            Ok(Some(work::Description::Brief(Box::new(
+                coflight_contract::Brief {
+                    background: lines(&["Only passwords sign people in."]),
+                    goal: lines(&["A link by email signs people in."]),
+                    non_goals: Vec::new(),
+                    impact: lines(&["App users"]),
+                    acceptance_criteria: lines(&["A link signs in.", "A used link does not."]),
+                }
+            ))))
         );
         assert_eq!(
-            started(&["start", "--description", "Why."])
-                .unwrap()
-                .as_deref(),
-            Some("Why.")
+            started(&["start", "--description", "Why."]),
+            Ok(Some(work::Description::Markdown("Why.".to_owned())))
         );
         assert_eq!(
             started(&["start", "--goal", "A link signs people in."]),

@@ -12,6 +12,12 @@ pub struct RepoContract {
     /// The contract version. This version of Coflight reads `0`.
     #[schemars(extend("const" = RepoContract::VERSION))]
     pub version: i64,
+    /// The language Coflight writes in on the issues of the repository's work: its comments, and the
+    /// headings and notes of the descriptions it draws. What the repository and its sessions give
+    /// is shown as given. It is read from the contract the base branch holds as last fetched, so a
+    /// change of it holds for the work on every branch at once.
+    #[serde(default)]
+    pub language: Language,
     /// Commands that prepare a fresh checkout, such as installing dependencies. In a Multica run the
     /// wrapper runs them in order at the checkout's root, outside the sandbox, before the agent CLI
     /// starts.
@@ -38,6 +44,38 @@ pub struct RepoContract {
     /// branch is left for a session to link.
     #[serde(default)]
     pub branch_linking: BranchLinking,
+}
+
+/// A language Coflight writes in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+pub enum Language {
+    /// English.
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    /// Korean.
+    #[serde(rename = "ko")]
+    Korean,
+}
+
+impl Language {
+    /// Every language.
+    pub const ALL: [Self; 2] = [Self::English, Self::Korean];
+
+    /// Its name in the contract, a BCP 47 language tag.
+    #[must_use]
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Korean => "ko",
+        }
+    }
+
+    /// The language `tag` names.
+    #[must_use]
+    pub fn tagged(tag: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|language| language.tag() == tag)
+    }
 }
 
 /// Who links a branch that holds work to its issue, with `coflight work start`.

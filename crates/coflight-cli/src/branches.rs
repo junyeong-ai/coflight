@@ -17,16 +17,16 @@ use std::io;
 use std::process::Command;
 use std::time::Duration;
 
-use coflight_contract::{
-    BranchFact, BranchFacts, BranchFactsError, BranchesCommand, ContractError, RepoContract,
-};
+use coflight_contract::{BranchFact, BranchFacts, BranchFactsError, BranchesCommand, RepoContract};
 use coflight_multica::{Issue, IssueKey, MetadataValue, Multica, MulticaError, Project, StatusKey};
 use coflight_process::{Captured, output_within};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::agent_cli::RanIn;
-use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
+use crate::base_branch::{self, BaseBranchError, ProjectError};
+use crate::base_branch_head::{BaseBranchHead, BaseBranchHeadError};
+use crate::board_text::Voice;
 use crate::git::{Git, GitError};
 use crate::gone_branch::{GoneBranchError, GoneBranches};
 use crate::issue_branch;
@@ -98,12 +98,8 @@ pub(crate) enum BranchesError {
     },
     #[error("the base branch `{branch}` has no `{file}` at {head}, so it declares no branches command", file = RepoContract::FILE)]
     NoContract { branch: String, head: CommitSha },
-    #[error("`{file}` on the base branch `{branch}` at {head} cannot be read: {cause}", file = RepoContract::FILE)]
-    Contract {
-        branch: String,
-        head: CommitSha,
-        cause: ContractError,
-    },
+    #[error(transparent)]
+    BaseBranchHead(#[from] BaseBranchHeadError),
     #[error(
         "`{file}` on the base branch `{branch}` at {head} declares no `[branches]` command",
         file = RepoContract::FILE
@@ -241,22 +237,18 @@ pub(crate) fn run(
         Some(name) => Project::named(&multica.projects()?, name)?,
         None => base_branch::sole_project(multica, reads.repository())?,
     };
-    let base_branch = BaseBranch::of_project(multica, git, Some(&project.id))?;
+    let base_branch = reads.base_branch(Some(&project.id))?;
     let branch = base_branch.name();
     git.fetch_branches(&[branch])?;
-    let head = git.fetched_head(branch)?;
-    let contract = match git.file_at(&head, RepoContract::FILE)? {
-        None => {
-            return Err(BranchesError::NoContract {
-                branch: branch.to_owned(),
-                head,
-            });
-        }
-        Some(text) => RepoContract::parse(&text).map_err(|cause| BranchesError::Contract {
+    let BaseBranchHead {
+        commit: head,
+        contract,
+    } = BaseBranchHead::read(git, &base_branch)?;
+    let Some(contract) = contract else {
+        return Err(BranchesError::NoContract {
             branch: branch.to_owned(),
-            head: head.clone(),
-            cause,
-        })?,
+            head,
+        });
     };
     let Some(command) = &contract.branches else {
         return Err(BranchesError::NoCommand {
@@ -577,7 +569,7 @@ fn apply(
         multica.comment_once(
             &issue.id,
             None,
-            &moved_back_note(&issue.status, &wanted, state, reads.ran_in()),
+            &moved_back_note(&issue.status, &wanted, state, &reads.voice(&issue)?),
             &moved_back_key(&issue, before),
         )?;
         Some(issue.status.clone())
@@ -657,18 +649,20 @@ fn record_absence(
 }
 
 /// The comment on an issue someone moved to `from` by hand, which a run moves back to `to` because
-/// the repository answered `state` for its branch, from where `ran_in` says. It reports work, so
+/// the repository answered `state` for its branch, written in `voice`. It reports work, so
 /// sessions reading new comments pass over it.
-fn moved_back_note(from: &StatusKey, to: &StatusKey, state: &str, ran_in: &RanIn) -> String {
-    let mut note = issue_comment::opening("git의 사실대로 status를 되돌렸습니다.", &[]);
+fn moved_back_note(from: &StatusKey, to: &StatusKey, state: &str, voice: &Voice) -> String {
+    let text = voice.text;
+    let mut note = issue_comment::opening(&text.branches_moved_back(), &[]);
     let _ = write!(
         note,
-        "보드에서 `{from}`로 옮긴 이슈를, repository가 이 branch를 `{state}`로 답해 `{to}`로 다시 옮깁니다. 다르게 두려면 git의 사실을 바꿔 주세요.\n\n"
+        "{}\n\n",
+        text.branches_moved_back_why(from.as_ref(), state, to.as_ref())
     );
-    if let Some(fact) = ran_in.fact() {
+    if let Some(fact) = voice.fact() {
         let _ = write!(note, "- {fact}\n\n");
     }
-    note.push_str(&work::marker(Some(to), ran_in));
+    note.push_str(&work::marker(Some(to), voice));
     note
 }
 
@@ -861,27 +855,9 @@ mod tests {
     /// `given` and prints `facts`, which each test writes.
     fn declared(board: &Board) {
         let root = board.root.path().display();
-        let contract = format!(
+        board.declares(&format!(
             "version = 0\n\n[branches]\nrun = \"cat > '{root}/given'; cat '{root}/facts'\"\n"
-        );
-        git(&board.work, &["switch", "--quiet", "main"]);
-        fs::write(board.work.join(RepoContract::FILE), contract).unwrap();
-        git(&board.work, &["add", "--all"]);
-        git(
-            &board.work,
-            &[
-                "-c",
-                "user.name=Someone",
-                "-c",
-                "user.email=someone@example.com",
-                "commit",
-                "--quiet",
-                "--message",
-                "branches",
-            ],
-        );
-        git(&board.work, &["push", "--quiet", "origin", "main"]);
-        git(&board.work, &["switch", "--quiet", BRANCH]);
+        ));
     }
 
     /// Has the branches command print `facts`, in the format's version.
@@ -1005,7 +981,7 @@ mod tests {
         let notes = comments(&board, 7);
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(
-            notes[1].starts_with("git의 사실대로 status를 되돌렸습니다."),
+            notes[1].starts_with("Moved the status back to what git says."),
             "{notes:?}"
         );
         assert_eq!(
@@ -1036,7 +1012,7 @@ mod tests {
         kept(&board, false, 0).unwrap();
         facts(
             &board,
-            &json!([{"state": "waiting", "branch": BRANCH, "message": "운영자의 결정을"}]),
+            &json!([{"state": "waiting", "branch": BRANCH, "message": "the operator's decision"}]),
         );
         kept(&board, false, 5).unwrap();
         kept(&board, false, 10).unwrap();
@@ -1051,9 +1027,9 @@ mod tests {
                 .map(|comment| comment.lines().next().unwrap())
                 .collect::<Vec<_>>(),
             [
-                "`feature/sign-in`에서 작업을 진행합니다.",
-                "기다립니다: 운영자의 결정을",
-                "`feature/sign-in`에서 작업을 진행합니다."
+                "Working on `feature/sign-in`.",
+                "Waiting: the operator's decision",
+                "Working on `feature/sign-in`."
             ],
             "{said:#?}"
         );

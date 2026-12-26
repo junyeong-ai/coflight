@@ -13,11 +13,13 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use coflight_contract::{ContractError, RepoContract, Writable};
+use coflight_contract::{ContractError, Language, RepoContract, Writable};
 use coflight_multica::{IssueId, Multica, MulticaError, ProjectResource, Repository, RunIssue};
 
 use crate::base_branch::{BaseBranch, BaseBranchError};
+use crate::base_branch_head::BaseBranchHead;
 use crate::base_commit::{Base, BaseError};
+use crate::board_text::Text;
 use crate::git::{Git, GitError};
 use crate::issue_branch::{self, BranchError};
 use crate::issue_comment;
@@ -103,96 +105,114 @@ impl Prepared {
     }
 }
 
-/// Why a wrapper did not start its agent CLI. It is posted on the run's issue, in the words people
-/// read there.
-#[derive(Debug, thiserror::Error)]
+/// Why a wrapper did not start its agent CLI.
+#[derive(Debug)]
 pub(crate) enum Refusal {
-    #[error(
-        "이 프로젝트에는 repository가 {0}개 있어, 어느 repository의 `coflight.toml`을 따를지 정할 수 없습니다. Coflight의 래퍼는 repository가 하나인 프로젝트의 이슈만 맡습니다."
-    )]
+    /// The project lists this many repositories.
     Repositories(usize),
-    #[error(
-        "이 프로젝트에는 로컬 폴더 자원이 있습니다. Coflight의 래퍼는 사람의 작업 폴더에서 그 자리로 도는 실행을 맡지 않습니다."
-    )]
     LocalDirectory,
-    #[error("base branch를 정하지 못했습니다.\n\n```\n{0}\n```")]
     BaseBranch(BaseBranchError),
-    #[error("base commit이나 그 commit의 repository 계약을 읽지 못했습니다.\n\n```\n{0}\n```")]
     BaseCommit(GitError),
-    #[error(
-        "base commit {}의 `{file}`을 읽지 못했습니다. 이 이슈의 branch가 계약을 읽을 수 있는 base branch의 commit에서 시작할 때까지 실행은 시작되지 않습니다. base branch에서 계약을 고치고, 이 이슈의 branch가 이미 push되어 있으면 그 branch를 고친 commit 위로 rebase하거나 고친 commit을 merge합니다.\n\n```\n{cause}\n```",
-        commit.short(),
-        file = RepoContract::FILE
-    )]
     Contract {
         commit: CommitSha,
         cause: ContractError,
     },
-    #[error(
-        "준비 명령이 {} 실행을 시작하지 않았습니다. 출력은 비밀을 담을 수 있어 이슈에 올리지 않고, 데몬이 도는 기계의 작업 폴더에 있는 `coflight-setup.log`에 남겼습니다.\n\n```\n{run}\n```",
-        .failed.in_korean()
-    )]
-    Setup { run: String, failed: Failed },
-    #[error("준비 명령을 돌리지 못했습니다: {0}")]
+    Setup {
+        run: String,
+        failed: Failed,
+    },
     SetupSpawn(io::Error),
-    #[error(
-        "Coflight의 래퍼는 아는 인자만 에이전트 CLI에 넘깁니다. 런타임 프로필이나 에이전트 설정의 `{0}` 인자는 그 목록에 없습니다."
-    )]
     Argument(String),
-    #[error(
-        "`--settings`의 `{0}` 설정은 Coflight가 정하는 샌드박스를 넓히거나 샌드박스 밖에서 돌 수 있어 받지 않습니다."
-    )]
     Setting(String),
-    #[error("`{flag}` 인자로 받은 값을 읽지 못했습니다: {reason}")]
-    Unreadable { flag: &'static str, reason: String },
-    #[error(
-        "`coflight`가 래퍼 옆에 없습니다(`{}`). 같은 release의 `coflight`, `coflight-claude`, `coflight-codex`를 한 폴더에 함께 설치합니다.",
-        .0.display()
-    )]
+    Unreadable {
+        flag: &'static str,
+        reason: String,
+    },
     CoflightMissing(PathBuf),
-    #[error("{what}의 경로가 UTF-8이 아니어서 샌드박스 설정에 적을 수 없습니다: {}", path.display())]
-    Path { what: &'static str, path: PathBuf },
-    #[error(
-        "Coflight는 Codex 0.175.0부터 샌드박스 설정, 리뷰어, 실행의 hook을 확인했습니다. 데몬이 도는 기계의 Codex를 올리면 이 실행을 맡습니다. 찾은 것: {0}"
-    )]
+    /// A path the agent CLI's settings or its `PATH` cannot hold.
+    Path(PathBuf),
+    /// What was found in place of a Codex Coflight has checked.
     CodexVersion(String),
-    #[error(
-        "데몬이 실행마다 두는 `CODEX_HOME`이 없습니다. Coflight의 래퍼는 실행의 hook을 데몬 소유자의 Codex 설정에 쓰지 않으므로, 실행마다 `CODEX_HOME`을 두는 데몬에서만 Codex 실행을 맡습니다."
-    )]
     CodexHome,
-    #[error("실행의 `CODEX_HOME`에 hook을 두지 못했습니다: {0}")]
     CodexHooks(String),
-    #[error(
-        "이 branch의 `{0}`이 Claude Code의 샌드박스를 넓히는 항목(`sandbox`, `permissions.allow`, `permissions.additionalDirectories`)을 base commit과 다르게 둡니다. 실행은 샌드박스 밖 재실행을 열어 두므로 Claude Code가 이 항목을 적용하고, 그러면 branch의 변경이 샌드박스를 넓힙니다. 이 항목을 base commit과 같게 되돌리거나, base branch에서 바꾼 뒤 이 branch에 받아 다시 맡깁니다."
-    )]
     ClaudeSandboxSettings(String),
-    #[error(
-        "checkout의 git 디렉터리가 checkout 밖(`{}`)에 있습니다. Coflight의 래퍼는 `.git`이 checkout 안에 있는 clone에서만 실행을 시작합니다. 다른 방식으로 만든 checkout이 이 작업 폴더에 남아 있으면 그 작업 폴더를 지운 뒤 다시 맡깁니다. 남은 checkout이 없다면 데몬 기계의 `multica`가 이런 clone을 만들지 않은 것이므로, `multica`와 Coflight를 모두 최신으로 올린 뒤 다시 맡깁니다.",
-        .0.display()
-    )]
     GitDirOutside(PathBuf),
-    #[error("실행의 작업 폴더를 읽지 못했습니다: {0}")]
     Workdir(io::Error),
-    #[error("래퍼 자신의 경로를 읽지 못했습니다: {0}")]
     WrapperPath(io::Error),
-    #[error("Multica에서 실행의 이슈, 프로젝트나 checkout을 얻지 못했습니다.\n\n```\n{0}\n```")]
     Multica(MulticaError),
-    #[error("checkout을 읽지 못했습니다.\n\n```\n{0}\n```")]
     Git(GitError),
-    #[error("checkout을 이슈의 branch로 옮기지 못했습니다.\n\n```\n{0}\n```")]
     Branch(BranchError),
-    #[error(
-        "checkout을 `{branch}`로 옮겼지만 이슈에 그 branch를 기록하지 못했습니다. 기록하지 않은 branch의 일은 보드에 보이지 않으므로 실행을 시작하지 않았습니다.\n\n```\n{cause}\n```"
-    )]
-    BranchNotRecorded { branch: String, cause: MulticaError },
+    BranchNotRecorded {
+        branch: String,
+        cause: MulticaError,
+    },
+}
+
+impl Refusal {
+    /// Why, and what to do about it, in the words of `text`, with what a tool said of it quoted.
+    fn told(&self, text: &Text) -> String {
+        match self {
+            Self::Repositories(count) => text.refused_repositories(*count),
+            Self::LocalDirectory => text.refused_local_directory(),
+            Self::BaseBranch(cause) => quoting(&text.refused_base_branch(), cause),
+            Self::BaseCommit(cause) => quoting(&text.refused_base_commit(), cause),
+            Self::Contract { commit, cause } => quoting(
+                &text.refused_contract(commit.short(), RepoContract::FILE),
+                cause,
+            ),
+            Self::Setup { run, failed } => {
+                let why = match failed {
+                    Failed::Exited(status) => match status.code() {
+                        Some(code) => text.refused_setup_exited(code),
+                        None => text.refused_setup_signalled(),
+                    },
+                    Failed::TimedOut(timeout) => {
+                        text.refused_setup_timed_out(format!("{:#}", timeout.duration()))
+                    }
+                };
+                quoting(
+                    &format!("{why} {}", text.refused_setup_output(SETUP_LOG)),
+                    run,
+                )
+            }
+            Self::SetupSpawn(cause) => text.refused_setup_not_run(cause.to_string()),
+            Self::Argument(argument) => text.refused_argument(argument.as_str()),
+            Self::Setting(setting) => text.refused_setting(setting.as_str()),
+            Self::Unreadable { flag, reason } => {
+                text.refused_unreadable_argument(*flag, reason.as_str())
+            }
+            Self::CoflightMissing(path) => text.refused_coflight_missing(path.to_string_lossy()),
+            Self::Path(path) => text.refused_path(path.to_string_lossy()),
+            Self::CodexVersion(found) => text.refused_codex_version(found.as_str()),
+            Self::CodexHome => text.refused_codex_home(),
+            Self::CodexHooks(reason) => text.refused_codex_hooks(reason.as_str()),
+            Self::ClaudeSandboxSettings(file) => text.refused_claude_settings(file.as_str()),
+            Self::GitDirOutside(path) => text.refused_git_directory(path.to_string_lossy()),
+            Self::Workdir(cause) => text.refused_workdir(cause.to_string()),
+            Self::WrapperPath(cause) => text.refused_wrapper_path(cause.to_string()),
+            Self::Multica(cause) => quoting(&text.refused_multica(), cause),
+            Self::Git(cause) => quoting(&text.refused_checkout(), cause),
+            Self::Branch(cause) => quoting(&text.refused_branch(), cause),
+            Self::BranchNotRecorded { branch, cause } => {
+                quoting(&text.refused_branch_record(branch.as_str()), cause)
+            }
+        }
+    }
+}
+
+/// `why`, then `said`, what a tool printed or a command line, as it is.
+fn quoting(why: &str, said: &dyn std::fmt::Display) -> String {
+    format!("{why}\n\n```\n{said}\n```")
 }
 
 /// Prepares the run of `issue` for its agent CLI, in `workdir`. A run without an issue, such as a
-/// chat, has no repository.
+/// chat, has no repository. Once the checkout can tell the language its repository declares,
+/// `language` is that one, in which a refusal from then on is told on the issue.
 pub(crate) fn prepare(
     multica: &Multica,
     issue: Option<&IssueId>,
     workdir: PathBuf,
+    language: &mut Language,
 ) -> Result<Prepared, Refusal> {
     let repository = match issue {
         None => None,
@@ -214,6 +234,13 @@ pub(crate) fn prepare(
     let git = Git::discover(&multica.checkout(&workdir, &repository)?)?;
     let git_dir = own_git_dir(&git)?;
     let base_branch = BaseBranch::of(&git, std::slice::from_ref(&repository))?;
+    match BaseBranchHead::read(&git, &base_branch) {
+        Ok(head) => *language = head.language(),
+        Err(error) => eprintln!(
+            "coflight: the language of the issue is unknown, so a refusal is told in `{}`: {error}",
+            language.tag()
+        ),
+    }
     let identity = git.repository()?;
     issue_branch::in_repository(&issue, &identity)?;
     let catalog = multica.status_catalog()?;
@@ -306,11 +333,9 @@ fn only_repository(resources: Vec<ProjectResource>) -> Result<Option<Repository>
 }
 
 /// `path` as the text an agent CLI's settings hold, refused when it is not UTF-8.
-fn utf8<'a>(what: &'static str, path: &'a Path) -> Result<&'a str, Refusal> {
-    path.to_str().ok_or_else(|| Refusal::Path {
-        what,
-        path: PathBuf::from(path),
-    })
+fn utf8(path: &Path) -> Result<&str, Refusal> {
+    path.to_str()
+        .ok_or_else(|| Refusal::Path(PathBuf::from(path)))
 }
 
 /// The `PATH` an agent CLI runs with: the folder of the running wrapper first, so that the agent's
@@ -326,10 +351,7 @@ pub(crate) fn path_with_coflight() -> Result<OsString, Refusal> {
         .expect("an executable's path names a file in a folder");
     let rest = std::env::var_os("PATH").unwrap_or_default();
     std::env::join_paths(std::iter::once(folder.to_owned()).chain(std::env::split_paths(&rest)))
-        .map_err(|_| Refusal::Path {
-            what: "the wrapper's folder",
-            path: folder.to_owned(),
-        })
+        .map_err(|_| Refusal::Path(folder.to_owned()))
 }
 
 impl From<BaseError> for Refusal {
@@ -374,13 +396,23 @@ impl From<BranchError> for Refusal {
     }
 }
 
-/// Tells why the run did not start, on its issue when it has one, and fails.
-pub(crate) fn refuse(multica: &Multica, issue: Option<&RunIssue>, refusal: &Refusal) -> ExitCode {
-    eprintln!("coflight: the run was not started: {refusal}");
+/// Tells why the run did not start, on its issue in `language` when it has one, and fails.
+pub(crate) fn refuse(
+    multica: &Multica,
+    issue: Option<&RunIssue>,
+    refusal: &Refusal,
+    language: Language,
+) -> ExitCode {
+    eprintln!(
+        "coflight: the run was not started: {}",
+        refusal.told(Text::of(Language::English))
+    );
     if let Some(issue) = issue {
+        let text = Text::of(language);
         let comment = format!(
-            "{}{refusal}",
-            issue_comment::opening("Coflight가 이 실행을 시작하지 않았습니다.", &[])
+            "{}{}",
+            issue_comment::opening(&text.refused(), &[]),
+            refusal.told(text)
         );
         if let Err(error) = multica.comment(&issue.issue, issue.trigger_comment.as_ref(), &comment)
         {
@@ -421,10 +453,12 @@ mod tests {
     fn an_unreadable_contract_at_the_base_commit_says_how_a_run_gets_past_it() {
         let commit = CommitSha::parse("0123456789abcdef0123456789abcdef01234567").unwrap();
         let cause = RepoContract::parse("version = 0\nunknown = 1\n").unwrap_err();
-        let told = Refusal::from(BaseError::Contract { commit, cause }).to_string();
+        let told =
+            Refusal::from(BaseError::Contract { commit, cause }).told(Text::of(Language::English));
         assert!(
-            told.starts_with("base commit 0123456789ab의 `coflight.toml`을 읽지 못했습니다. ")
-                && told.contains("rebase하거나 고친 commit을 merge합니다.")
+            told.starts_with(
+                "At the base commit 0123456789ab, `coflight.toml` could not be read. "
+            ) && told.contains("rebase it onto the fixed commit or merge that commit into it.")
                 && told.contains("unknown"),
             "{told}"
         );

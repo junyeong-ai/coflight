@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use coflight_contract::{CommitSha, LeftReason, WorkOutcome, WorkSkip, WorkedIssue};
+use coflight_contract::{Brief, CommitSha, LeftReason, WorkOutcome, WorkSkip, WorkedIssue};
 use coflight_multica::{
     ActivityId, Issue, IssueId, IssueKey, IssueUpdate, Multica, MulticaError, Named, NewAssignee,
     NewIssue, OnMerge, Project, ProjectId, RunStart, StatusCatalog, StatusCategory, StatusChange,
@@ -20,7 +20,9 @@ use coflight_multica::{
 
 use crate::agent_cli::RanIn;
 use crate::area_label::{self, AreaLabels};
-use crate::base_branch::{self, BaseBranch, BaseBranchError, ProjectError};
+use crate::base_branch::{self, BaseBranchError, ProjectError};
+use crate::board_text::{Text, Voice};
+use crate::brief;
 use crate::git::{Git, GitError};
 use crate::issue_branch::{self, BranchError, OnBranch};
 use crate::issue_comment;
@@ -35,13 +37,13 @@ pub(crate) const KIND: &str = "work";
 /// The marker field that names the status a report leaves its issue in.
 const LEFT_IN: &str = "status";
 
-/// The marker that ends a report of work written from where `ran_in` says, which leaves its issue in
+/// The marker that ends a report of work written in `voice`, which leaves its issue in
 /// `status`, or says nothing of one.
-pub(crate) fn marker(status: Option<&StatusKey>, ran_in: &RanIn) -> String {
+pub(crate) fn marker(status: Option<&StatusKey>, voice: &Voice) -> String {
     let left_in = status.map_or_else(String::new, |status| format!(" {LEFT_IN}={status}"));
     marker::block(
         KIND,
-        &format!("version=0{left_in}{}", ran_in.marker_fields()),
+        &format!("version=0{left_in}{}", voice.marker_fields()),
     )
 }
 
@@ -95,7 +97,7 @@ pub(crate) struct Start {
     /// The title of the issue to create, which an issue linked already is brought to.
     pub(crate) title: Option<String>,
     /// The description of the issue to create, which an issue linked already is brought to.
-    pub(crate) description: Option<String>,
+    pub(crate) description: Option<Description>,
     /// The project the issue must be in, and a new one is created in.
     pub(crate) project: Option<String>,
     /// The member, by name or user id, a new issue or one with no assignee is assigned to; without
@@ -104,6 +106,25 @@ pub(crate) struct Start {
     /// Where the work goes on the roadmap: an issue `start` creates goes there, and the item it
     /// names is where an issue it links is brought.
     pub(crate) placement: Placement,
+}
+
+/// What `start` is given for an issue's description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Description {
+    /// Markdown, which it is as given.
+    Markdown(String),
+    /// A brief, which Coflight draws under its own headings.
+    Brief(Box<Brief>),
+}
+
+impl Description {
+    /// The Markdown of the description, with Coflight's headings in the words of `text`.
+    fn drawn(&self, text: &Text) -> String {
+        match self {
+            Self::Markdown(markdown) => markdown.clone(),
+            Self::Brief(brief) => brief::markdown(brief, text),
+        }
+    }
 }
 
 /// Where the work goes on the roadmap, as `start` is told.
@@ -177,6 +198,18 @@ impl Start {
             }
             Some(title) => Ok(title),
         }
+    }
+
+    /// The description it brings `issue` to, in the words the issue is written in.
+    fn description_of(
+        &self,
+        reads: &mut Reads<'_>,
+        issue: &Issue,
+    ) -> Result<Option<String>, PublishError> {
+        self.description
+            .as_ref()
+            .map(|given| Ok(given.drawn(reads.voice(issue)?.text)))
+            .transpose()
     }
 }
 
@@ -478,7 +511,6 @@ fn brought(
         branch,
         rebound: rebound.as_ref(),
         status: &status,
-        ran_in: reads.ran_in(),
     };
     // The comment goes before the move, so a call retried after either failed finds the status
     // where it was and leaves the comment once, under the same key.
@@ -497,7 +529,8 @@ fn brought(
             Told::TheMove => true,
         };
         if !told_already {
-            multica.comment_once(&issue.id, None, &said.to_string(), &key)?;
+            let comment = said.in_voice(&reads.voice(&issue)?);
+            multica.comment_once(&issue.id, None, &comment, &key)?;
         }
         Some(key)
     } else {
@@ -507,9 +540,7 @@ fn brought(
         multica.set_status(&issue.id, &status, RunStart::Suppressed)?;
     }
     let closed_item = match (&call.verb, &issue.parent) {
-        (Verb::Land { .. } | Verb::Drop, Some(item)) => {
-            close_left_item(multica, reads.catalog(), item, reads.ran_in())?
-        }
+        (Verb::Land { .. } | Verb::Drop, Some(item)) => close_left_item(multica, reads, item)?,
         _ => None,
     };
     Ok(Worked {
@@ -529,31 +560,32 @@ fn brought(
 
 /// Closes `item`, the issue a landed or dropped issue goes under, when it keeps a roadmap item the
 /// roadmap no longer plans and every sub-issue of it is finished now, in the status and as far as
-/// its status lets it, saying so on it from where `ran_in` says, as `coflight roadmap` would:
-/// whichever of the two comes later closes it.
+/// its status lets it, saying so on it as `coflight roadmap` would: whichever of the two comes
+/// later closes it.
 fn close_left_item(
     multica: &Multica,
-    catalog: &StatusCatalog,
+    reads: &mut Reads<'_>,
     item: &IssueId,
-    ran_in: &RanIn,
 ) -> Result<Option<(IssueKey, StatusKey)>, WorkError> {
     let item = multica.issue(item.as_ref())?;
-    let Some(to) = roadmap::closing_left_item(multica, catalog, &item)? else {
+    let Some(to) = roadmap::closing_left_item(multica, reads.catalog(), &item)? else {
         return Ok(None);
     };
-    Ok(match status_change(multica, catalog, &item, to.clone())? {
-        Change::Moved { .. } => {
-            roadmap::close_item(
-                multica,
-                &item,
-                &to,
-                &roadmap::Closing::SubIssuesFinished,
-                ran_in,
-            )?;
-            Some((item.key, to))
-        }
-        Change::Created | Change::Unchanged | Change::Left { .. } => None,
-    })
+    Ok(
+        match status_change(multica, reads.catalog(), &item, to.clone())? {
+            Change::Moved { .. } => {
+                roadmap::close_item(
+                    multica,
+                    &item,
+                    &to,
+                    &roadmap::Closing::SubIssuesFinished,
+                    &reads.voice(&item)?,
+                )?;
+                Some((item.key, to))
+            }
+            Change::Created | Change::Unchanged | Change::Left { .. } => None,
+        },
+    )
 }
 
 /// The issue a call works on, as `start` came to it.
@@ -641,7 +673,7 @@ fn started(
         (None, Some(named)) => {
             let named = multica.issue(named)?;
             in_project(&named, project.as_ref())?;
-            linked(git, multica, reads, start, branch, named)?
+            linked(multica, reads, start, branch, named)?
         }
         (None, None) => {
             let earlier = match receipt.read()? {
@@ -662,13 +694,12 @@ fn started(
                 let title = start.title_to_create(branch)?;
                 created_for = assigning.member(multica)?;
                 created(
-                    git,
                     multica,
                     reads,
                     &receipt,
                     &NewWork {
                         title,
-                        description: start.description.as_deref().unwrap_or_default(),
+                        description: start.description.as_ref(),
                         project: project.as_ref(),
                         parent: item.as_ref(),
                         assignee: created_for.as_ref(),
@@ -685,10 +716,10 @@ fn started(
         (Linked::Created, _) | (_, Some(_)) => None,
         (_, None) => assigning.member(multica)?,
     };
+    let description = start.description_of(reads, &issue)?;
     let update = IssueUpdate {
         title: start.title.as_deref().filter(|title| *title != issue.title),
-        description: start
-            .description
+        description: description
             .as_deref()
             .filter(|description| *description != issue.description),
         on_pull_request_merge: matches!(linked, Linked::Bound | Linked::Rebound { .. })
@@ -866,7 +897,6 @@ fn in_project(issue: &Issue, project: Option<&Project>) -> Result<(), WorkError>
 /// to it when `start.rebind` asks and the issue records another, after withdrawing the snapshot and
 /// scope notices published from that branch.
 fn linked(
-    git: &Git,
     multica: &Multica,
     reads: &mut Reads<'_>,
     start: &Start,
@@ -887,7 +917,7 @@ fn linked(
             branch: branch.to_owned(),
         });
     }
-    let base_branch = BaseBranch::of_issue(multica, git, &issue)?;
+    let base_branch = reads.base_branch(issue.project.as_ref())?;
     issue_branch::claim(
         multica,
         reads.catalog(),
@@ -909,7 +939,7 @@ fn linked(
 /// The issue `start` creates when nothing it can link is there.
 struct NewWork<'a> {
     title: &'a str,
-    description: &'a str,
+    description: Option<&'a Description>,
     /// The project it must be in.
     project: Option<&'a Project>,
     /// The issue of the roadmap item it goes under, whose project it is created in.
@@ -923,9 +953,8 @@ struct NewWork<'a> {
 /// first. Once Multica answers, `receipt` keeps the issue until the caller removes it, so that a
 /// `start` stopped before the branch is recorded is finished by the next one.
 fn created(
-    git: &Git,
     multica: &Multica,
-    reads: &Reads<'_>,
+    reads: &mut Reads<'_>,
     receipt: &Receipt,
     new: &NewWork<'_>,
     branch: &str,
@@ -938,7 +967,7 @@ fn created(
         (None, Some(project)) => project.id.clone(),
         (None, None) => base_branch::sole_project(multica, reads.repository())?.id,
     };
-    let base_branch = BaseBranch::of_project(multica, git, Some(&project))?;
+    let base_branch = reads.base_branch(Some(&project))?;
     issue_branch::claim(
         multica,
         reads.catalog(),
@@ -947,10 +976,13 @@ fn created(
         base_branch.name(),
         reads.repository(),
     )?;
+    let text = Text::of(reads.language(Some(&project))?);
     let issue = multica
         .create_issue(&NewIssue {
             title: new.title,
-            description: new.description,
+            description: &new
+                .description
+                .map_or_default(|description| description.drawn(text)),
             project: project.as_ref(),
             parent: new.parent.map(|item| &item.id),
             assignee: new.assignee.map(|member| NewAssignee::Member(&member.id)),
@@ -1141,15 +1173,13 @@ fn preceding_change(
     before.checked_sub(1).map(|last| changes[last].id.clone())
 }
 
-/// The comment a call leaves: what the verb says of the work, then the values it was given and
-/// where it ran.
+/// The comment a call leaves: what the verb says of the work, then the values it was given.
 struct Said<'a> {
     call: &'a Call,
     branch: &'a str,
     rebound: Option<&'a (String, String)>,
     /// The status the call leaves the issue in.
     status: &'a StatusKey,
-    ran_in: &'a RanIn,
 }
 
 impl Said<'_> {
@@ -1215,39 +1245,32 @@ impl Said<'_> {
     /// did, then the call's message, which says it for the people following the issue. A review
     /// is a round handed over or one reviewed and waiting to land, so its line names the round
     /// and leaves which to the message.
-    fn headline(&self) -> String {
+    fn headline(&self, text: &Text) -> String {
         let done = match &self.call.verb {
-            Verb::Start(_) => format!("`{}`에서 작업을 진행합니다", self.branch),
+            Verb::Start(_) => text.work_started(self.branch),
             Verb::Review {
                 round: Some(round), ..
-            } => format!("{round}차 review 단계입니다"),
-            Verb::Review { round: None, .. } => "review 단계입니다".to_owned(),
-            Verb::Wait { .. } => "기다립니다".to_owned(),
-            Verb::Note => {
-                return self
-                    .call
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "작업을 기록합니다.".to_owned());
-            }
-            Verb::Land { .. } => "반영했습니다".to_owned(),
-            Verb::Drop => "철회했습니다".to_owned(),
+            } => text.work_in_review_round(*round),
+            Verb::Review { round: None, .. } => text.work_in_review(),
+            Verb::Wait { .. } => text.work_waiting(),
+            Verb::Note => text.work_noted(),
+            Verb::Land { .. } => text.work_landed(),
+            Verb::Drop => text.work_dropped(),
         };
-        match &self.call.message {
-            Some(message) => format!("{done}: {message}"),
-            None => format!("{done}."),
+        match (&self.call.verb, &self.call.message) {
+            (Verb::Note, Some(message)) => message.clone(),
+            (_, Some(message)) => format!("{done}: {message}"),
+            (_, None) => format!("{done}."),
         }
     }
-}
 
-/// As Multica shows it to the people following the issue.
-impl fmt::Display for Said<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let call = self.call;
-        f.write_str(&issue_comment::opening(&self.headline(), &[]))?;
+    /// As Multica shows it to the people following the issue, saying where the call ran.
+    fn in_voice(&self, voice: &Voice) -> String {
+        let (call, text) = (self.call, voice.text);
+        let mut said = issue_comment::opening(&self.headline(text), &[]);
         let mut facts = Vec::new();
         if let Some((from, to)) = self.rebound {
-            facts.push(format!("branch: `{from}`에서 `{to}`로 옮겼습니다."));
+            facts.push(text.work_branch_moved(from.as_str(), to.as_str()));
         }
         if let Some(commit) = &call.commit {
             facts.push(format!("commit: `{}`", commit.short()));
@@ -1262,19 +1285,19 @@ impl fmt::Display for Said<'_> {
             } => facts.push(format!("pull request: {url}")),
             Verb::Wait { on } if !on.is_empty() => {
                 let keys: Vec<String> = on.iter().map(ToString::to_string).collect();
-                facts.push(format!("기다리는 이슈: {}", keys.join(", ")));
+                facts.push(text.work_waits_on(keys.join(", ")));
             }
             _ => {}
         }
-        facts.extend(self.ran_in.fact());
+        facts.extend(voice.fact());
         for fact in &facts {
-            writeln!(f, "- {fact}")?;
+            let _ = writeln!(said, "- {fact}");
         }
         if !facts.is_empty() {
-            writeln!(f)?;
+            said.push('\n');
         }
         let left_in = call.verb.wanted().is_some().then_some(self.status);
-        f.write_str(&marker(left_in, self.ran_in))
+        said + &marker(left_in, voice)
     }
 }
 
@@ -1766,6 +1789,25 @@ esac
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
+    /// Commits everything in `work`, on `main`, and pushes it.
+    fn land(work: &Path) {
+        git(work, &["add", "--all"]);
+        git(
+            work,
+            &[
+                "-c",
+                "user.name=Someone",
+                "-c",
+                "user.email=someone@example.com",
+                "commit",
+                "--quiet",
+                "--message",
+                "landed",
+            ],
+        );
+        git(work, &["push", "--quiet", "origin", "main"]);
+    }
+
     impl Board {
         pub(crate) fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
@@ -1783,21 +1825,7 @@ esac
             git(dir, &["clone", "--quiet", "remote.git", "work"]);
             let work = dir.join("work");
             fs::write(work.join("coflight.toml"), "version = 0\n").unwrap();
-            git(&work, &["add", "--all"]);
-            git(
-                &work,
-                &[
-                    "-c",
-                    "user.name=Someone",
-                    "-c",
-                    "user.email=someone@example.com",
-                    "commit",
-                    "--quiet",
-                    "--message",
-                    "start",
-                ],
-            );
-            git(&work, &["push", "--quiet", "origin", "main"]);
+            land(&work);
             git(&work, &["remote", "set-head", "origin", "--auto"]);
             git(&work, &["switch", "--quiet", "--create", BRANCH]);
             let url = git(&work, &["remote", "get-url", "origin"]);
@@ -1829,6 +1857,15 @@ esac
                 work,
                 root,
             }
+        }
+
+        /// Lands `contract` as the repository's contract on `main`, leaving the checkout on
+        /// [`BRANCH`], which started before it.
+        pub(crate) fn declares(&self, contract: &str) {
+            git(&self.work, &["switch", "--quiet", "main"]);
+            fs::write(self.work.join("coflight.toml"), contract).unwrap();
+            land(&self.work);
+            git(&self.work, &["switch", "--quiet", BRANCH]);
         }
 
         /// Adds the issue `APP-<number>` of `project-3` in `status`, recording `branch` in the
@@ -1939,7 +1976,9 @@ esac
         let starting = |assignee: &str| {
             start(Start {
                 title: Some("Sign-in".to_owned()),
-                description: Some("People sign in with a passkey.".to_owned()),
+                description: Some(Description::Markdown(
+                    "People sign in with a passkey.".to_owned(),
+                )),
                 assignee: Some(assignee.to_owned()),
                 placement: Placement::UnderNoItem,
                 ..Start::default()
@@ -2098,23 +2137,54 @@ esac
     }
 
     #[test]
+    fn an_issue_is_written_in_the_language_the_base_branch_declares_now() {
+        let board = Board::new();
+        board.declares("version = 0\nlanguage = \"ko\"\n");
+        let lines = |line: &str| vec![line.to_owned()];
+        let started = board.worked(&start(Start {
+            title: Some("Sign-in".to_owned()),
+            description: Some(Description::Brief(Box::new(Brief {
+                background: lines("비밀번호로만 로그인합니다."),
+                goal: lines("이메일 링크로 로그인합니다."),
+                non_goals: Vec::new(),
+                impact: lines("앱 사용자"),
+                acceptance_criteria: lines("링크로 로그인됩니다."),
+            }))),
+            placement: Placement::UnderNoItem,
+            ..Start::default()
+        }));
+        assert_eq!(started.change, Change::Created);
+        assert_eq!(
+            board.read(20, "description").as_deref(),
+            Some(
+                "### 배경\n- 비밀번호로만 로그인합니다.\n\n### 목표\n- 이메일 링크로 로그인합니다.\n\n### 영향\n- 앱 사용자\n\n### 완료 조건\n1. 링크로 로그인됩니다."
+            )
+        );
+        let said = board.comments(20);
+        assert!(
+            said[0].starts_with(&format!("`{BRANCH}`에서 작업을 진행합니다.\n")),
+            "{said:?}"
+        );
+    }
+
+    #[test]
     fn a_verb_s_comment_says_which_agent_sessions_it_ran_in_and_its_marker_keeps_their_ids() {
         let board = Board::new();
         board.issue(7, "in_progress", Some(BRANCH));
         for (n, (ran_in, fact, fields)) in [
             (
                 in_claude_code(),
-                Some("- 세션: Claude Code `1a5b3c47`"),
+                Some("- Session: Claude Code `1a5b3c47`"),
                 format!(" claude_code={CLAUDE_ID}"),
             ),
             (
                 in_codex(),
-                Some("- 세션: Codex `3a4b5c6d`"),
+                Some("- Session: Codex `3a4b5c6d`"),
                 format!(" codex={CODEX_ID}"),
             ),
             (
                 in_both(),
-                Some("- 세션: Claude Code `1a5b3c47`, Codex `3a4b5c6d`"),
+                Some("- Session: Claude Code `1a5b3c47`, Codex `3a4b5c6d`"),
                 format!(" claude_code={CLAUDE_ID} codex={CODEX_ID}"),
             ),
             (outside(), None, String::new()),
@@ -2123,7 +2193,7 @@ esac
         .into_iter()
         .enumerate()
         {
-            let message = format!("{n}번째 기록입니다.");
+            let message = format!("Record {n}.");
             board.worked_in(
                 &Call {
                     message: Some(message.clone()),
@@ -2460,7 +2530,7 @@ esac
             (
                 Some("done".to_owned()),
                 vec![
-                    "/note 로드맵이 더는 이 항목을 계획하지 않고 하위 이슈가 모두 끝나 이 이슈를 `done`으로 옮깁니다.\n\n```coflight\nclosed version=0 to=done\n```\n"
+                    "/note The roadmap no longer plans this item and every sub-issue is finished, so this moves the issue to `done`.\n\n```coflight\nclosed version=0 to=done\n```\n"
                         .to_owned()
                 ]
             )
@@ -2607,7 +2677,7 @@ esac
     }
 
     fn started_on_branch() -> String {
-        format!("`{BRANCH}`에서 작업을 진행합니다.")
+        format!("Working on `{BRANCH}`.")
     }
 
     fn headlines(comments: &[String]) -> Vec<&str> {
@@ -2702,7 +2772,7 @@ esac
         }));
         assert_eq!(linked.change, Change::Unchanged);
         let fixing = board.worked(&Call {
-            message: Some("review가 요청한 대로 오류 문구를 고칩니다.".to_owned()),
+            message: Some("rewording the error as the review asked.".to_owned()),
             ..start(Start::default())
         });
         assert_eq!(
@@ -2717,11 +2787,9 @@ esac
             headlines(&comments),
             [
                 started_on_branch().as_str(),
-                "1차 review 단계입니다.",
-                "1차 review 단계입니다.",
-                &format!(
-                    "`{BRANCH}`에서 작업을 진행합니다: review가 요청한 대로 오류 문구를 고칩니다."
-                ),
+                "In review, round 1.",
+                "In review, round 1.",
+                &format!("Working on `{BRANCH}`: rewording the error as the review asked."),
             ],
             "{comments:#?}"
         );
@@ -2734,7 +2802,7 @@ esac
             "{comments:#?}"
         );
         assert_eq!(
-            comments[3].matches("review가 요청한 대로").count(),
+            comments[3].matches("as the review asked").count(),
             1,
             "{comments:#?}"
         );
@@ -2751,7 +2819,7 @@ esac
         board.worked(&start(Start::default()));
 
         let wait = Call {
-            message: Some("결제 API 계약이 확정되기를".to_owned()),
+            message: Some("the payment API to be agreed".to_owned()),
             ..call(Verb::Wait {
                 on: vec![IssueKey::from("APP-5")],
             })
@@ -2760,7 +2828,7 @@ esac
         board.worked(&wait);
         assert_eq!(board.read(7, "blocked-by").as_deref(), Some("APP-5\n"));
         let noted = board.worked(&Call {
-            message: Some("결제 팀과 범위를 다시 맞췄습니다.".to_owned()),
+            message: Some("Agreed the scope with the payment team again.".to_owned()),
             ..call(Verb::Note)
         });
         assert_eq!(
@@ -2788,14 +2856,14 @@ esac
             headlines(&comments),
             [
                 started_on_branch().as_str(),
-                "기다립니다: 결제 API 계약이 확정되기를",
-                "결제 팀과 범위를 다시 맞췄습니다.",
+                "Waiting: the payment API to be agreed",
+                "Agreed the scope with the payment team again.",
                 started_on_branch().as_str(),
             ],
             "{comments:#?}"
         );
         assert!(
-            comments[1].contains("- 기다리는 이슈: APP-5"),
+            comments[1].contains("- Waiting for: APP-5"),
             "{comments:#?}"
         );
         assert_eq!(
@@ -2902,7 +2970,7 @@ esac
         );
         let comments = board.comments(7);
         assert!(
-            comments[0].contains("- branch: `feature/old`에서 `feature/sign-in`로 옮겼습니다."),
+            comments[0].contains("- Moved the branch: `feature/old` → `feature/sign-in`"),
             "{comments:#?}"
         );
     }

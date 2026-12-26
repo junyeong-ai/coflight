@@ -391,23 +391,23 @@ impl PlannedItem {
 }
 
 /// What a piece of work is for, for the people following the board, which Coflight draws as its
-/// issue's description: each field under the heading its `title` names, in this order. An entry is
-/// one line holding one fact, in words a person follows without the code, and there is no limit on
-/// how many. It is inline Markdown: code and links read as they do on Multica, a link to another
-/// issue (`[APP-12](mention://issue/APP-12)`) included.
+/// issue's description: each field under a heading of its own, in this order. An entry is one line
+/// holding one fact, in words a person follows without the code, and there is no limit on how
+/// many. It is inline Markdown: code and links read as they do on Multica, a link to another issue
+/// (`[APP-12](mention://issue/APP-12)`) included.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Brief {
     /// What is missing or in the way now, so that the work is needed.
     #[schemars(
-        extend("title" = BriefField::Background.heading()),
+        extend("title" = BriefField::Background.title()),
         length(min = 1),
         inner(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))
     )]
     pub background: Vec<String>,
     /// What can be observed once the work is done. What holds now is the background's to say.
     #[schemars(
-        extend("title" = BriefField::Goal.heading()),
+        extend("title" = BriefField::Goal.title()),
         length(min = 1),
         inner(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))
     )]
@@ -415,13 +415,13 @@ pub struct Brief {
     /// What would read as a goal but is left out on purpose, when something is.
     #[serde(default)]
     #[schemars(
-        extend("title" = BriefField::NonGoals.heading()),
+        extend("title" = BriefField::NonGoals.title()),
         inner(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))
     )]
     pub non_goals: Vec<String>,
     /// The people and systems the change reaches.
     #[schemars(
-        extend("title" = BriefField::Impact.heading()),
+        extend("title" = BriefField::Impact.title()),
         length(min = 1),
         inner(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))
     )]
@@ -429,7 +429,7 @@ pub struct Brief {
     /// The results particular to this work that a person checks to call it done, not the steps
     /// every change takes.
     #[schemars(
-        extend("title" = BriefField::AcceptanceCriteria.heading()),
+        extend("title" = BriefField::AcceptanceCriteria.title()),
         length(min = 1),
         inner(regex(pattern = r"^[^\r\n]*\S[^\r\n]*$"))
     )]
@@ -473,9 +473,8 @@ impl BriefField {
         }
     }
 
-    /// The heading it is drawn under on an issue, which is its `title` in the format's schema.
-    #[must_use]
-    pub fn heading(self) -> &'static str {
+    /// Its `title` in the format's schema.
+    fn title(self) -> &'static str {
         match self {
             Self::Background => "Background",
             Self::Goal => "Goal",

@@ -18,8 +18,8 @@ pub use publish_report::{
     SharedScope, Sharing, Skip, WorktreeOutcome, WorktreeReport,
 };
 pub use repo_contract::{
-    BranchLinking, BranchesCommand, ContractError, RepoContract, RoadmapCommand, ScopesCommand,
-    SetupCommand, Writable,
+    BranchLinking, BranchesCommand, ContractError, Language, RepoContract, RoadmapCommand,
+    ScopesCommand, SetupCommand, Writable,
 };
 pub use roadmap::{Brief, BriefField, PlannedItem, RoadmapItem, RoadmapItems, RoadmapItemsError};
 pub use schemas::{ContractSchema, schemas};

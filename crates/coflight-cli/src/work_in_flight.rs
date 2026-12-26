@@ -984,7 +984,7 @@ case "$1 $2" in
   "agent list") printf '%s' '[{"id": "agent-1", "name": "Reviewer"}]' ;;
   "squad list") printf '[]' ;;
   "user profile") printf '%s' '{"id": "kim", "name": "Kim"}' ;;
-  "doc create") printf '%s\n' "$@" > "$here/create-args"; cat > "$here/doc.md"; printf '%s' '{"id": "doc-1", "title": "진행 중인 작업", "revision": 1, "content": ""}' ;;
+  "doc create") printf '%s\n' "$@" > "$here/create-args"; cat > "$here/doc.md"; printf '%s' '{"id": "doc-1", "title": "Work in flight", "revision": 1, "content": ""}' ;;
   "doc get") cat "$here/doc.json" ;;
   "doc update") printf '%s\n' "$@" > "$here/update-args"; cat > "$here/doc.md" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -1118,7 +1118,7 @@ esac
             &json!([
                 {"type": "comment", "id": "comment-1", "actor_type": "member", "actor_id": "kim",
                  "created_at": "2026-12-03T10:03:00Z", "updated_at": "2026-12-03T10:03:00Z",
-                 "content": "1차 review 단계입니다.\n\n본문"},
+                 "content": "In review, round 1.\n\nBody"},
             ]),
         );
 
@@ -1176,7 +1176,7 @@ esac
         let reviewed = work.gathered(&IssueId::from("issue-2")).unwrap();
         assert!(matches!(
             &reviewed.recorded,
-            Recorded::At(latest) if latest.comment.as_deref() == Some("1차 review 단계입니다.")
+            Recorded::At(latest) if latest.comment.as_deref() == Some("In review, round 1.")
         ));
         assert_eq!(
             work.gathered(&IssueId::from("issue-3")).unwrap().recorded,
@@ -1200,8 +1200,8 @@ esac
                 marker::block(work::KIND, &format!("version=0 status={left_in}"))
             )
         };
-        let started = comment("c-1", 1, &reported("작업을 진행합니다.", "in_progress"));
-        let waits = comment("c-2", 2, &reported("기다립니다: 답", "blocked"));
+        let started = comment("c-1", 1, &reported("Working on it.", "in_progress"));
+        let waits = comment("c-2", 2, &reported("Waiting: the answer", "blocked"));
         let latest = |status: &str, timeline: Vec<Value>| {
             let root = tempfile::tempdir().unwrap();
             let root = root.path();
@@ -1227,28 +1227,28 @@ esac
 
         assert_eq!(
             latest("blocked", vec![started.clone(), waits.clone()]),
-            at(2, Some("기다립니다: 답"))
+            at(2, Some("Waiting: the answer"))
         );
         // Moved back on the board, which leaves no comment.
         assert_eq!(
             latest("in_progress", vec![started, waits.clone()]),
-            at(2, Some("작업을 진행합니다."))
+            at(2, Some("Working on it."))
         );
         assert_eq!(latest("in_review", vec![waits.clone()]), at(2, None));
         // What people write, and a note a verb left, hold whatever the status.
-        let said = comment("c-3", 3, "제가 확인했습니다.");
+        let said = comment("c-3", 3, "I checked it.");
         let noted = comment(
             "c-4",
             4,
-            &format!("다음 일\n\n{}", marker::block(work::KIND, "version=0")),
+            &format!("What is next\n\n{}", marker::block(work::KIND, "version=0")),
         );
         assert_eq!(
             latest("in_review", vec![waits.clone(), said]),
-            at(3, Some("제가 확인했습니다."))
+            at(3, Some("I checked it."))
         );
         assert_eq!(
             latest("in_review", vec![waits, noted]),
-            at(4, Some("다음 일"))
+            at(4, Some("What is next"))
         );
     }
 
