@@ -412,10 +412,6 @@ What to know:
   asks the session that last published it, once, how the work ended, with the commands that settle the
   issue. It settles nothing itself. When no session published it, or that session is over, only
   [the work in flight](work-in-flight.md#what-waits-on-a-person) asks.
-- In a Multica run, the hook passes only what Multica does not give the run: notes opening with `/note`,
-  comments on the roadmap item's issue, and answers to questions. Other comments on the run's issue
-  Multica puts into the running turn or a next run, by its own rules
-  ([premises](../premises.md#steering-a-run-in-progress)).
 - The issues assigned to you and the inbox are Multica's; an agent reads them too, through the `multica`
   CLI signed in as the person. Marking read and archiving change the app's inbox, so do them only when the
   person asks. Comments your own sessions leave on each other's issues do not reach the inbox; they reach
@@ -429,101 +425,22 @@ These promises change in place, in the release that needs the change, and the re
 change ([decision record](../decisions/contracts-change-in-place-while-only-repositories-the-maintainer-controls-use-them.md)).
 A repository changes its tooling with that release. When a repository's command must print a new field,
 upgrade the global Coflight to that release first: a Coflight that does not know the field refuses the
-whole output.
+whole output. Only `coflight.toml` stays readable in every version its format had, since Coflight reads it
+from commits already made.
 
-### Publish and work reports
-
-- `coflight publish --format json` and `coflight work --format json` print the public contracts
-  `coflight-publish.v1` and `coflight-work.v1`, in the schemas `coflight schema coflight-publish.v1.schema.json`
-  and `coflight schema coflight-work.v1.schema.json` print for the installed version.
-- Skip unknown fields. Treat an unknown `outcome` or `reason` as an unknown result, not a failure.
-- With `--branch <branch>`, it writes only while the checkout is on that branch. On another branch it ends
-  `skipped` with `other_branch` (`expected`, `current`), on a detached HEAD with `detached`, and writes
-  nothing.
-- A `work` verb called again with the same values while the issue stays where it left it writes nothing
-  new, so tooling may call the verb that fits now on every pass.
-- `coflight work start` creates an issue only when given `--parent <item>` or `--no-parent`; with
-  neither, it writes nothing and fails. Linking an issue with `--issue`, or calling again on a branch an
-  issue records, needs neither; finishing a start that stopped before it recorded the branch is refused
-  when the issue is not where the new call puts it. Both together, or either beside `--issue`, are wrong arguments.
-- `coflight publish --hook` is what a git hook calls on every commit, merge and rewrite. It prints nothing
-  on standard output, writes one line to standard error for a failure, and always exits 0; a branch no
-  issue records is no failure.
-- Without `--hook`, a branch no issue records, a detached HEAD or the base branch prints one line on
-  standard output and exits 0, and a failure exits 1.
+- `coflight publish`, `coflight work` and `coflight validate` print a public contract with `--format json`.
+  `coflight schema` lists the contracts of the installed version and prints each one's schema.
+- Skip unknown fields. Treat an unknown `outcome` or `reason` as an unknown result, not a failure, and an
+  unknown rule code of `coflight validate` as a broken rule, showing its sentence.
+- With `--branch <branch>`, a publish or a work verb writes only while the checkout is on that branch. On
+  another branch it ends `skipped` with `other_branch` (`expected`, `current`), on a detached HEAD with
+  `detached`.
+- `coflight publish --hook` and `coflight new-comments --hook` always exit 0. Otherwise a command's exit
+  status says how it ended:
 
 | Exit status | Meaning |
 |---|---|
-| 0 | No failure; `skipped` counts here |
-| 1 | Failure. When a report was printed, it holds a `failed`, or for a publish a `notices.failed` among its scope notices. When the checkout could not be read and nothing was printed, the reason is on standard error |
+| 0 | No failure. That counts what was `skipped`, a publish on the base branch, a detached HEAD or a branch no issue records, and a `coflight branches` that found another one running in the checkout |
+| 1 | Failure. A report printed holds a `failed`, or for a publish a `notices.failed` among its scope notices. `coflight roadmap` and `coflight branches` first bring the other items or branches in line, then name each that failed on standard error; they write nothing when the repository's command or its output cannot be used. `coflight validate` found a broken rule, or could not judge |
 | 2 | Wrong arguments |
 | 128 + signal | It received SIGTERM, SIGINT or SIGHUP, and ended after stopping the `git`, `multica` and contract commands it was running, with the processes they started. SIGTERM gives 143, so tooling with a timeout ends it with SIGTERM. SIGKILL cannot be caught, and leaves those commands running |
-
-`coflight schema` with no argument lists the schema file names it knows, one per line, and with a name
-prints that schema. An unknown name exits 1, listing the known ones.
-
-### Roadmap command
-
-The roadmap command and `coflight roadmap` share the public contract `coflight-roadmap-items.v1`.
-
-- The command prints the format `coflight schema coflight-roadmap-items.v1.schema.json` prints for the
-  installed version.
-- It runs at the checkout's root, receives `COFLIGHT_BASE_BRANCH_HEAD` and `COFLIGHT_BASE_BRANCH`, and
-  reads the keys of the unfinished item issues on standard input, one per line
-  ([Declare the roadmap](repository-contract.md#declare-the-roadmap)).
-- A key names its item for good: a key that comes back is that item.
-
-| `coflight roadmap` exit status | Meaning |
-|---|---|
-| 0 | Every item brought in line; one line per item on standard output |
-| 1 | Failure. When items failed, it brings the others in line first, then writes the number that failed and a line per failed item on standard error. When the command or its output cannot be used, it writes nothing and gives the reason on standard error |
-| 2 | Wrong arguments |
-| 128 + signal | As for the publish and work reports |
-
-### Branches command
-
-The branch facts command and `coflight branches` share the public contract `coflight-branches.v1`.
-
-- The command prints the format `coflight schema coflight-branches.v1.schema.json` prints for the
-  installed version.
-- It runs at the checkout's root, receives `COFLIGHT_BASE_BRANCH_HEAD` and `COFLIGHT_BASE_BRANCH`, and
-  reads the branches unfinished issues record on standard input, one per line
-  ([Declare branch facts](repository-contract.md#declare-branch-facts)).
-- `coflight branches` exits as `coflight roadmap` does: a line per branch, and 1 after bringing the other
-  branches in line when one failed. While another `coflight branches` runs in this checkout, it writes
-  nothing and exits 0.
-
-### Validation
-
-A repository's gate calls `coflight validate <schema file name>`.
-
-| Exit status | Meaning |
-|---|---|
-| 0 | A document Coflight takes when it reads that format. Prints nothing |
-| 1 | A document it does not take, one it could not judge, or the name of a format it does not judge. Standard error holds each broken rule on its own line, why it could not judge, or the names of the formats it judges |
-| 2 | Wrong arguments |
-
-With `--format json`, it writes the validation report on one line to standard output: the public contract
-`coflight-validate.v1`, in the schema `coflight schema coflight-validate.v1.schema.json` prints for the
-installed version.
-
-- Each broken rule carries a code that does not change, the number and key of each item it is broken in,
-  and a JSON Pointer to where. The gate puts these in its own report, or points to each place to fix,
-  without parsing sentences.
-- Treat an unknown rule code as a broken rule, and show its sentence.
-- The exit statuses are the same. For the name of a format it does not judge, it writes nothing.
-
-### New comments hook
-
-`coflight new-comments --hook`, called by an agent CLI hook, always exits 0, so it never holds the
-session's work. It prints one JSON line the CLI takes only when it has something to add: new comments,
-that no issue records a branch with commits of its own, or how to settle an issue whose branch is gone.
-Otherwise it prints nothing, and writes why in one line on standard error when it could not read them or
-no issue records the branch. What it prints is not printed again, so pass the output to the CLI
-unchanged.
-
-### The repository contract
-
-Coflight reads the repository contract at the base commit or a commit of the base branch, and no one can
-change that file in a commit already made. So when the contract's format gets a new version, Coflight
-keeps reading the earlier ones.

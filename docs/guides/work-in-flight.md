@@ -35,13 +35,13 @@ Only what nothing but a person ends: the decisions a roadmap leaves people, then
 
 | Kind | What it holds |
 |---|---|
-| Roadmap items waiting for a decision | Item issues whose roadmap [names a decision](repository-contract.md#declare-the-roadmap), started or not, with each decision. Answer in a comment on the issue; it leaves the list once the roadmap stops naming the decision. A `blocked` one is listed here alone |
+| Roadmap items waiting for a decision | Item issues whose roadmap [names a decision](repository-contract.md#declare-the-roadmap), started or not, with each decision. A `blocked` one is listed here alone |
 | Runs that stopped | Issues an agent or squad holds with no run going, whose last run failed or was cancelled |
-| Issues waiting with no blocker | Issues in `blocked` with no unfinished blocker, and their latest comment, which says what they wait for when a `coflight work wait` or the branch facts put them there. Do what it says when it is yours to do; no issue finishing frees them. Where the repository's tooling moves the status, it moves on by itself once that is done |
-| Issues whose branch cannot be found | Issues whose branch the repository's branch facts told about before and now cannot, while neither the checkout that ran `coflight branches` nor the remote holds it, and since when. Close the issue if its work is over, or move its record to the branch the work went on with `coflight work start --issue <key> --rebind` there |
-| Issues left under a finished roadmap item | Unfinished issues right under an item issue that is done or cancelled, with that item, as when the roadmap gave an item up while work under it waited. Close the issue if its work is over too, or move it with `multica issue update <issue> --parent <item issue>` to the item it goes on under. What such an issue waits on is not listed as waiting with no blocker |
-| Items off the roadmap for a person to close | Item issues the roadmap no longer plans and which have no unfinished sub-issue, with their status, left open by Coflight because the roadmap cannot tell whether they were done or dropped, or because a person keeps one in `backlog` or in a status of its project's own workflow. Sub-issues outside the gathered projects are not seen |
-| Planned roadmap items whose issue ended | Finished item issues whose roadmap still plans the item, as `coflight roadmap` last found them: people ended the issue, or the work that took it over landed. Reopen it if work remains, or take the item off the roadmap; the next `coflight roadmap` stops listing it either way, so it shows only where `coflight roadmap` runs, such as on a schedule |
+| Issues waiting with no blocker | Issues in `blocked` with no unfinished blocker, and their latest comment, which says what they wait for when `coflight work wait` or the branch facts put them there. Where the repository's tooling moves the status, it moves on by itself once that is done |
+| Issues whose branch cannot be found | Issues whose branch the branch facts told about before and now cannot, while neither the checkout that ran `coflight branches` nor the remote holds it, and since when |
+| Issues left under a finished roadmap item | Unfinished issues right under an item issue that is done or cancelled, with that item |
+| Items off the roadmap for a person to close | Item issues the roadmap no longer plans, with no unfinished sub-issue, that Coflight left open because the roadmap cannot tell whether they were done or dropped, or because a person keeps one in `backlog` or in a status of its project's own workflow. Sub-issues outside the gathered projects are not seen |
+| Planned roadmap items whose issue ended | Finished item issues whose roadmap still planned the item when `coflight roadmap` last ran |
 
 An issue left under a finished item is asked about there alone, since whether its work goes on at all
 comes before what it waits on, where its branch went or how its run ended.

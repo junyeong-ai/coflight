@@ -83,8 +83,8 @@ Adopt it one step at a time, as far as you need; the first step alone already sh
 landing what Coflight would refuse later.
 
 - It applies the rules a JSON Schema cannot hold too, reports every problem, and exits 1 when there is one.
-- With `--format json`, it reports each broken rule as a rule code, the items it is broken in and where
-  ([What repository tooling relies on](local-sessions.md#what-repository-tooling-relies-on)).
+- With `--format json`, it reports each broken rule by a code that does not change, the items it is broken in
+  and where, so a gate puts them in its own report without parsing sentences.
 
 ```sh
 coflight validate coflight-toml.v0.schema.json < coflight.toml
@@ -147,12 +147,13 @@ timeout = "1m"
 ```
 
 - The command reads the roadmap at the fetched commit of the base branch
-  (`git show "$COFLIGHT_BASE_BRANCH_HEAD:<path>"`). What it receives and prints:
-  [What repository tooling relies on](local-sessions.md#what-repository-tooling-relies-on).
+  (`git show "$COFLIGHT_BASE_BRANCH_HEAD:<path>"`), and prints what
+  `coflight schema coflight-roadmap-items.v1.schema.json` describes.
 - `title` and `brief` are what people read on the board; the spec goes in `source`
   ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
 - The repository decides what one item is; one piece of work that can start on its own per item works
-  best. A changed key creates a new issue under the new key, so answer the old key `dropped` or `unknown`.
+  best. A key names its item for good: one that comes back is that item, and a changed one creates a new
+  issue, so answer the old key `dropped` or `unknown`.
 - `done` and `dropped` take a `reason`: one line saying why it ended, holding a link a person opens
   without a checkout, such as the pull request that landed it. Coflight puts that line in the comment it
   leaves when it closes the issue; without it, the comment says only that the item was done or dropped.
@@ -218,8 +219,7 @@ run = "scripts/branch-facts"
 timeout = "1m"
 ```
 
-- What the command receives and prints:
-  [What repository tooling relies on](local-sessions.md#what-repository-tooling-relies-on).
+- The command prints what `coflight schema coflight-branches.v1.schema.json` describes.
 - It answers one `state` per branch received; each `state` moves the issue as the work verb of the same
   name does. `message` is the comment's first line
   ([Write issues for people outside the session](local-sessions.md#write-issues-for-people-outside-the-session)).
