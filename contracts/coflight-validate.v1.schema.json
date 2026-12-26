@@ -76,7 +76,7 @@
         },
         {
           "const": "shape",
-          "description": "A field is unknown or missing, or holds a value of the wrong type or one its type refuses.",
+          "description": "A field is unknown or missing, or holds a value of the wrong type or one its type refuses.\nReading stops at the first, so it is told alone.",
           "type": "string"
         },
         {

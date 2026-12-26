@@ -1012,10 +1012,8 @@ pub fn validate(
             .map_err(|error| failing(error.into()))?;
         if let Err(validate::ValidateError::Refused { file, .. }) = judged {
             return Err(failing(
-                format!(
-                    "standard input is not `{file}` as Coflight reads it; the report names every rule it breaks"
-                )
-                .into(),
+                format!("standard input is not `{file}` as Coflight reads it; the report says why")
+                    .into(),
             ));
         }
     }

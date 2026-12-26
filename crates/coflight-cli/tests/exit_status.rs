@@ -315,7 +315,7 @@ fn validate_as_json_reports_each_rule_broken_by_its_code_and_place_and_ends_as_t
     );
     assert_eq!(
         String::from_utf8(refused.stderr).unwrap(),
-        "Error: standard input is not `coflight-branches.v1.schema.json` as Coflight reads it; the report names every rule it breaks\n"
+        "Error: standard input is not `coflight-branches.v1.schema.json` as Coflight reads it; the report says why\n"
     );
     assert_eq!(
         json(dir.path(), "coflight-work.v1.schema.json", "{}"),

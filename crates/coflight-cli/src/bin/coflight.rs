@@ -80,10 +80,11 @@ enum Command {
     Schema(coflight_cli::SchemaArgs),
     /// Judge a document on standard input as Coflight judges it when it reads that format, for a
     /// repository's gate: prints nothing and exits 0 when Coflight would take it, and otherwise
-    /// prints every rule it breaks, one to a line, and exits 1. With `--format json` it prints the
-    /// validation report instead, whose schema is `coflight-validate.v1.schema.json`: each rule
-    /// broken by a code that does not change, the items it is broken in and where, as JSON
-    /// Pointers.
+    /// prints every rule it breaks, one to a line, and exits 1. A document it cannot read, such as
+    /// one with an unknown key, is told of the first place alone, since reading stops there. With
+    /// `--format json` it prints the validation report instead, whose schema is
+    /// `coflight-validate.v1.schema.json`: each rule broken by a code that does not change, the
+    /// items it is broken in and where, as JSON Pointers.
     ///
     /// It judges the formats Coflight reads from a repository, by their schemas' file names:
     /// `coflight.toml`, and what the roadmap and branches commands print. It applies every rule

@@ -37,6 +37,7 @@ pub enum Rule {
     /// The document is not JSON, or not TOML, at all.
     Syntax,
     /// A field is unknown or missing, or holds a value of the wrong type or one its type refuses.
+    /// Reading stops at the first, so it is told alone.
     Shape,
     /// `version` is absent or not an integer.
     MissingVersion,
